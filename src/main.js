@@ -3,13 +3,11 @@ import './style.css'
 // Game setup
 const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
-const scoreElement = document.getElementById('score');
-
 canvas.width = 800;
 canvas.height = 600;
 
 // Game state
-let score = 0;
+// score removed — level progression is now solely determined by cyanobacteria depletion
 let keys = {};
 let gameState = 'playing'; // 'playing', 'gameOver', 'levelComplete', 'paused'
 let currentLevel = 1;
@@ -19,9 +17,10 @@ let health = 3;
 // Level configurations
 const LEVELS = {
   1: {
-    name: 'Water Droplet',
-    background: '#E6F3FF',
-    cyanobacteriaCount: 8,
+    name: 'Backyard Droplet',
+    // darker, bluer background for the water droplet level
+    background: '#8FBCE6',
+  cyanobacteriaCount: 6,
     hazards: [],
     targetScore: 50,
     description: 'Navigate the water droplet.'
@@ -29,16 +28,16 @@ const LEVELS = {
   2: {
     name: 'Moss Colony',
     background: '#D5E8D4',
-    cyanobacteriaCount: 10,
-    hazards: ['nematodes'],
+  cyanobacteriaCount: 8,
+    hazards: [],
     targetScore: 100,
-    nematodeCount: 2,
+    nematodeCount: 0,
     description: 'Hunt in the moss. Watch for nematode predators!'
   },
   3: {
     name: 'Soil Microworld',
     background: '#E6D5CC',
-    cyanobacteriaCount: 12,
+  cyanobacteriaCount: 10,
     hazards: ['nematodes', 'uvLight'],
     targetScore: 150,
     nematodeCount: 3,
@@ -47,12 +46,22 @@ const LEVELS = {
   }
 };
 
+// Gameplay constants
+// Previous cyanobacteria random speed used multiplier 0.75. To make their max speed 50% of current, halve it.
+const CYANO_MAX_SPEED = 0.75 * 0.5; // 0.375
+
+// Default player (tardigrade) size — used to reset size each level
+// Elongated by 24% as requested
+const DEFAULT_PLAYER_WIDTH = 42 * 1.24; // 52.08
+const DEFAULT_PLAYER_HEIGHT = 15;
+
 // Player (Tardigrade)
 const player = {
   x: canvas.width / 2,
   y: canvas.height / 2,
-  width: 40,
-  height: 30,
+  // start 50% smaller than default; elongate by 40% from current width
+  width: DEFAULT_PLAYER_WIDTH, // 30 * 1.4
+  height: DEFAULT_PLAYER_HEIGHT,
   speed: 1, // slowed movement (50% slower)
   direction: 1, // 1 for right, -1 for left
   invulnerable: false,
@@ -64,6 +73,9 @@ const player = {
     // last normalized movement direction (used to point head / stylet)
     lastDirX: 1,
     lastDirY: 0,
+    // facing angles for smooth rotation animation
+    facingAngle: Math.PI, // initial (inverted as code expects)
+    targetFacingAngle: Math.PI,
   mouthOpen: false,
   mouthTimer: 0
 };
@@ -95,6 +107,8 @@ const uvLightZones = []; // UV radiation zones
 const backgroundParticles = [];
 // Circular static obstacles (rocks, debris) that entities must move around
 const obstacles = [];
+// Fungus cells (level-specific hazard/slow zones)
+const fungusCells = [];
 
 // Initialize cyanobacteria
 function createCyanobacterium() {
@@ -118,10 +132,15 @@ function createCyanobacterium() {
     y: startY,
     segments: segments,
     angle: baseAngle,
-      vx: (Math.random() - 0.5) * 0.75,
-      vy: (Math.random() - 0.5) * 0.75,
+      vx: (Math.random() - 0.5) * CYANO_MAX_SPEED * 2,
+      vy: (Math.random() - 0.5) * CYANO_MAX_SPEED * 2,
       rotationSpeed: (Math.random() - 0.5) * 0.01,
     pulsePhase: Math.random() * Math.PI * 2
+    ,
+    // 20% of filaments are bouncy and will reflect when they hit the player
+    bouncy: Math.random() < 0.2,
+    // ~5% of filaments will become stuck on fungus when they touch it
+    stuckOnFungus: Math.random() < 0.05
   };
 }
 
@@ -132,12 +151,23 @@ function createNematode() {
     y: Math.random() * canvas.height,
     width: 60,
     height: 15,
-    speed: 2,
-    vx: (Math.random() - 0.5) * 2,
-    vy: (Math.random() - 0.5) * 2,
+    // slowed predator base speed (50% slower)
+    speed: 1,
+    vx: (Math.random() - 0.5) * 1.0,
+    vy: (Math.random() - 0.5) * 1.0,
     angle: Math.random() * Math.PI * 2,
     wigglePhase: Math.random() * Math.PI * 2,
     huntingPlayer: false
+  };
+}
+
+// Create a fungus cell (slow zone)
+function createFungus() {
+  return {
+    x: Math.random() * (canvas.width - 100) + 50,
+    y: Math.random() * (canvas.height - 100) + 50,
+    r: 14 + Math.random() * 20,
+    pulsePhase: Math.random() * Math.PI * 2
   };
 }
 
@@ -172,22 +202,46 @@ function initLevel(levelNum) {
 
   // Create static background particles for this level (so they don't flicker)
   backgroundParticles.length = 0;
-  // Add drifting plankton common to all levels for visual life
+  // Add drifting plant debris common to all levels for visual life
   for (let i = 0; i < 30; i++) {
-    backgroundParticles.push({
-      type: 'plankton',
-      x: Math.random() * canvas.width,
-      y: Math.random() * canvas.height,
-      r: 1 + Math.random() * 2,
-      vx: (Math.random() - 0.5) * 0.3,
-      vy: (Math.random() - 0.5) * 0.3,
-      alpha: 0.2 + Math.random() * 0.3
-    });
+    // leaf fragments and small twigs
+    const isLeaf = Math.random() > 0.4;
+    if (isLeaf) {
+      backgroundParticles.push({
+        type: 'debrisLeaf',
+        x: Math.random() * canvas.width,
+        y: Math.random() * canvas.height,
+        w: 6 + Math.random() * 12,
+        h: 2 + Math.random() * 4,
+        angle: Math.random() * Math.PI * 2,
+        va: (Math.random() - 0.5) * 0.01,
+        vx: (Math.random() - 0.5) * 0.25,
+        vy: (Math.random() - 0.5) * 0.25,
+        alpha: 0.25 + Math.random() * 0.35,
+        hue: 80 + Math.random() * 80 // range of green-brown hues
+      });
+    } else {
+      backgroundParticles.push({
+        type: 'debrisTwig',
+        x: Math.random() * canvas.width,
+        y: Math.random() * canvas.height,
+        length: 8 + Math.random() * 24,
+        thickness: 0.8 + Math.random() * 1.8,
+        angle: Math.random() * Math.PI * 2,
+        va: (Math.random() - 0.5) * 0.02,
+        vx: (Math.random() - 0.5) * 0.2,
+        vy: (Math.random() - 0.5) * 0.2,
+        alpha: 0.2 + Math.random() * 0.3,
+        hue: 25 + Math.random() * 30 // brownish hues
+      });
+    }
   }
 
   // Create obstacles per level (rocks/debris)
   obstacles.length = 0;
-  const obstacleCount = Math.max(3, Math.floor(level.cyanobacteriaCount / 2));
+  // Base obstacle count derived from cyanobacteria; increase solids by 25% for denser environment
+  const baseObstacleCount = Math.max(3, Math.floor(level.cyanobacteriaCount / 2));
+  const obstacleCount = Math.ceil(baseObstacleCount * 1.25);
   for (let i = 0; i < obstacleCount; i++) {
     obstacles.push({
       x: Math.random() * (canvas.width - 120) + 60,
@@ -231,6 +285,13 @@ function initLevel(levelNum) {
     }
   }
 
+  // Level 2 fungus fields
+  fungusCells.length = 0;
+  if (levelNum === 2) {
+    const fungusCount = 6;
+    for (let i = 0; i < fungusCount; i++) fungusCells.push(createFungus());
+  }
+
   // Create hazards
   if (level.hazards.includes('nematodes') && level.nematodeCount) {
     for (let i = 0; i < level.nematodeCount; i++) {
@@ -249,6 +310,12 @@ function initLevel(levelNum) {
   // Reset player
   player.x = canvas.width / 2;
   player.y = canvas.height / 2;
+  // Reset size to defaults at the start of each level
+  player.width = DEFAULT_PLAYER_WIDTH;
+  player.height = DEFAULT_PLAYER_HEIGHT;
+  // Reset stylet size to defaults each level
+  stylet.maxLength = 50;
+  stylet.length = 0;
   player.invulnerable = false;
   player.invulnerableTimer = 0;
   player.vx = 0;
@@ -258,7 +325,12 @@ function initLevel(levelNum) {
 
   // Reset game state
   levelTimer = 0;
-  gameState = 'playing';
+  // For level 1 and level 2 show a start prompt and wait for the player to press Space to begin
+  if (levelNum === 1 || levelNum === 2) {
+    gameState = 'levelStart';
+  } else {
+    gameState = 'playing';
+  }
 }
 
 // Start first level
@@ -273,12 +345,17 @@ window.addEventListener('keydown', (e) => {
     extendStylet();
   }
 
-  // Restart game
-  if (e.key.toLowerCase() === 'r' && (gameState === 'gameOver' || gameState === 'levelComplete')) {
-    currentLevel = 1;
-    score = 0;
+  // Start level when in levelStart state (Spacebar)
+  if (e.key === ' ' && gameState === 'levelStart') {
+    e.preventDefault();
+    gameState = 'playing';
+  }
+
+  // Restart current level: pressing 'r' will reinitialize the current level
+  if (e.key.toLowerCase() === 'r') {
+    e.preventDefault();
+    // Reset health and reinitialize the current level cleanly
     health = 3;
-    scoreElement.textContent = `Score: ${score}`;
     initLevel(currentLevel);
   }
 
@@ -290,9 +367,8 @@ window.addEventListener('keydown', (e) => {
     } else {
       // Beat all levels, restart
       currentLevel = 1;
-      score = 0;
       health = 3;
-      scoreElement.textContent = `Score: ${score}`;
+      initLevel(currentLevel);
       initLevel(currentLevel);
     }
   }
@@ -337,9 +413,11 @@ function drawTardigrade() {
   const time = Date.now() * 0.001;
   const breathe = Math.sin(time * 2) * 0.03 + 1;
 
-  // Swimming bob and tilt
-  const swim = Math.sin(player.swimPhase) * 3; // vertical bob
-  const tilt = Math.sin(player.swimPhase * 0.9) * 0.08; // small body tilt
+  // Swimming wave and tilt (snake-like traveling wave along body)
+  const waveAmplitude = 1.5; // half of previous amplitude
+  const waveLength = bodyLength * 0.6;
+  const swim = Math.sin(player.swimPhase) * waveAmplitude; // vertical bob (reduced)
+  const tilt = Math.sin(player.swimPhase * 0.9) * 0.04; // smaller body tilt
   ctx.rotate(tilt);
 
   // Outer transparent cuticle layer (gives that glassy appearance)
@@ -354,17 +432,32 @@ function drawTardigrade() {
 
   // Main body segments (4 segments typical of tardigrades)
   const segments = [
-    { x: -bodyLength * 0.25, width: bodyLength * 0.25, height: bodyHeight * 0.42 },
-    { x: -bodyLength * 0.05, width: bodyLength * 0.28, height: bodyHeight * 0.48 },
-    { x: bodyLength * 0.13, width: bodyLength * 0.26, height: bodyHeight * 0.45 },
-    { x: bodyLength * 0.3, width: bodyLength * 0.22, height: bodyHeight * 0.38 }
+  { x: -bodyLength * 0.25, width: bodyLength * 0.25, height: bodyHeight * 0.42 },
+  // second segment enlarged by 30%
+  { x: -bodyLength * 0.05, width: bodyLength * 0.28 * 1.3 * 0.75, height: bodyHeight * 0.48 * 1.3 * 0.75 },
+    { x: bodyLength * 0.13, width: bodyLength * 0.26 * 0.75, height: bodyHeight * 0.45 * 0.75 },
+    // back segment reduced by 40% (smaller posterior)
+    { x: bodyLength * 0.3, width: bodyLength * 0.22 * 0.6, height: bodyHeight * 0.38 * 0.6 }
   ];
 
+  // Compute and draw each segment with its own local transform so segments move separately
+  const segmentWorld = []; // will hold computed world positions and tilts for leg attachment
   segments.forEach((seg, index) => {
+    // compute a small offset and tilt for each segment to create a traveling wave
+    const segPhase = player.swimPhase + index * 0.9; // slight phase offset per segment
+    const segOffsetY = Math.sin(segPhase) * (waveAmplitude * 0.7);
+    const segTilt = Math.sin(segPhase * 0.9) * 0.06; // small rotation per segment
+    const segShiftX = Math.cos(segPhase) * (bodyLength * 0.01); // subtle fore/aft shift
+
+    // Save world position for this segment (local coords after player translate/rotate)
+    const worldX = seg.x + segShiftX;
+    const worldY = segOffsetY;
+    segmentWorld.push({ x: worldX, y: worldY, tilt: segTilt, width: seg.width, height: seg.height });
+
     // Body segment with realistic gradient
     const segGradient = ctx.createRadialGradient(
-      seg.x - seg.width * 0.3, -seg.height * 0.3, 0,
-      seg.x, 0, seg.height * 0.8
+      worldX - seg.width * 0.3, worldY - seg.height * 0.3, 0,
+      worldX, worldY, seg.height * 0.8
     );
 
     // Translucent body with slight color variation
@@ -381,28 +474,61 @@ function drawTardigrade() {
       segGradient.addColorStop(1, 'rgba(140, 170, 190, 0.75)');
     }
 
+    // Draw the segment with its own transform
+    ctx.save();
+    ctx.translate(worldX, worldY);
+    ctx.rotate(segTilt);
     ctx.fillStyle = segGradient;
     ctx.beginPath();
-    ctx.ellipse(seg.x, 0, seg.width * breathe, seg.height * breathe, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, seg.width * breathe, seg.height * breathe, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // Segment outline (subtle cuticle edge)
     ctx.strokeStyle = 'rgba(120, 150, 170, 0.3)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.ellipse(seg.x, 0, seg.width * breathe, seg.height * breathe, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, seg.width * breathe, seg.height * breathe, 0, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Wrinkles/folds between segments
+    ctx.restore();
+
+    // Wrinkles/folds between segments (drawn in body-local coords using world positions)
     if (index < segments.length - 1) {
       ctx.strokeStyle = 'rgba(100, 130, 150, 0.25)';
       ctx.lineWidth = 1.5;
-      const foldX = seg.x + seg.width * 0.8;
+      const foldX = worldX + seg.width * 0.8;
       ctx.beginPath();
-      ctx.moveTo(foldX, -seg.height * 0.6);
-      ctx.lineTo(foldX, seg.height * 0.6);
+      ctx.moveTo(foldX, -seg.height * 0.6 + worldY);
+      ctx.lineTo(foldX, seg.height * 0.6 + worldY);
       ctx.stroke();
     }
+  });
+
+  // Update fungus cells: slow drifting at ~10% of cyanobacteria max speed
+  fungusCells.forEach(f => {
+    // initialize tiny velocity fields if missing
+    if (typeof f.vx === 'undefined') f.vx = (Math.random() - 0.5) * CYANO_MAX_SPEED * 0.1;
+    if (typeof f.vy === 'undefined') f.vy = (Math.random() - 0.5) * CYANO_MAX_SPEED * 0.1;
+
+    // gentle random walk / drift
+    f.vx += (Math.random() - 0.5) * 0.002;
+    f.vy += (Math.random() - 0.5) * 0.002;
+
+    // clamp to slow speed (10% of CYANO_MAX_SPEED)
+    const maxF = CYANO_MAX_SPEED * 0.1;
+    const fspeed = Math.hypot(f.vx, f.vy) || 0;
+    if (fspeed > maxF) {
+      const scale = maxF / fspeed;
+      f.vx *= scale;
+      f.vy *= scale;
+    }
+
+    f.x += f.vx;
+    f.y += f.vy;
+
+    // keep fungus in bounds
+    f.x = Math.max(20, Math.min(canvas.width - 20, f.x));
+    f.y = Math.max(20, Math.min(canvas.height - 20, f.y));
   });
 
   // Draw legs (4 pairs, stubby with claws)
@@ -413,56 +539,86 @@ function drawTardigrade() {
     { bodyX: bodyLength * 0.28, segmentIndex: 3 }
   ];
 
+  // Move the back leg pair 40% toward the back edge of the last body segment
+  // Calculate posterior edge of last segment (center + half width)
+  const lastSegCenterX = bodyLength * 0.3;
+  const lastSegHalfWidth = (bodyLength * 0.22) * 0.5; // matches segment definition
+  const posteriorEdgeX = lastSegCenterX + lastSegHalfWidth;
+  const backLegIndex = legPairs.length - 1;
+  // move 40% of the distance from current leg base to posterior edge
+  legPairs[backLegIndex].bodyX = legPairs[backLegIndex].bodyX + (posteriorEdgeX - legPairs[backLegIndex].bodyX) * 0.4;
+
+  // Legs act like clawed swimmer-arms that paddle front-to-back.
   legPairs.forEach((pair, pairIndex) => {
-    const legTime = time * 3 + pairIndex * 0.5;
-    const legWave = Math.sin(legTime) * 2;
+    // Only animate legs when the tardigrade is moving
+    const isMoving = Math.hypot(player.vx || 0, player.vy || 0) > 0.05 || keys['w'] || keys['a'] || keys['s'] || keys['d'];
+    // phase base so front legs lead and back legs follow (zero when idle)
+  // make legs 80% slower: reduce the swimPhase multiplier
+  const basePhase = isMoving ? (player.swimPhase * 0.48 + pairIndex * 0.9) : 0;
 
     [-1, 1].forEach(side => {
       ctx.save();
-      ctx.translate(pair.bodyX, side * bodyHeight * 0.35);
+      // position the leg base on the segment that this pair belongs to
+      const segPos = segmentWorld[pair.segmentIndex] || { x: pair.bodyX, y: 0 };
+      const baseY = side * bodyHeight * 0.35 + segPos.y;
+      ctx.translate(segPos.x, baseY);
 
-      // Leg gradient (translucent with some color)
-      const legGradient = ctx.createLinearGradient(0, 0, bodyLength * 0.12, side * bodyHeight * 0.3);
-      legGradient.addColorStop(0, 'rgba(190, 210, 225, 0.8)');
-      legGradient.addColorStop(0.7, 'rgba(160, 185, 205, 0.75)');
-      legGradient.addColorStop(1, 'rgba(140, 165, 185, 0.7)');
+      // stroke value drives power/recovery: positive -> power stroke (push back), negative -> recovery (sweep forward)
+  const legPhase = basePhase + side * 0.25;
+  // if not moving, keep stroke 0 so legs don't paddle
+  const stroke = isMoving ? Math.sin(legPhase) : 0;
 
-      // Upper leg segment
-      ctx.strokeStyle = legGradient;
-      ctx.lineWidth = 3;
+      // define arm geometry
+      const shoulderX = 0;
+      const shoulderY = 0;
+  // how far the claw reaches from shoulder; shorten back leg pair by 50%
+  const isBackPair = (pairIndex === backLegIndex);
+  // Shorten legs by 25% overall; back pair remain proportionally shorter
+  const reach = bodyLength * 0.18 * (isBackPair ? 0.5 : 1) * 0.75;
+      // end point moves from forward (negative x) to backward (positive x)
+      const endX = (bodyLength * 0.08) + stroke * reach;
+      const endY = side * (bodyHeight * 0.28 + Math.abs(stroke) * 2);
+
+      // Draw the arm as a tapered stroke (powerful stroke thicker)
+      const power = Math.max(0, stroke); // power stroke portion
+      const armWidth = 2 + power * 3;
+      const armGradient = ctx.createLinearGradient(0, 0, endX, endY);
+      armGradient.addColorStop(0, 'rgba(180,210,225,0.9)');
+      armGradient.addColorStop(1, 'rgba(140,170,190,0.9)');
+
+      ctx.strokeStyle = armGradient;
+      ctx.lineWidth = armWidth;
       ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(0, 0);
-      const midX = bodyLength * 0.08;
-      const midY = side * (bodyHeight * 0.22 + legWave);
-      ctx.lineTo(midX, midY);
+      ctx.moveTo(shoulderX, shoulderY);
+      // a subtle curve: control point depends on stroke and side
+      const cpX = shoulderX + (endX - shoulderX) * 0.5;
+      const cpY = shoulderY + (endY - shoulderY) * 0.3 * -side;
+      ctx.quadraticCurveTo(cpX, cpY, endX, endY);
       ctx.stroke();
 
-      // Lower leg segment
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.moveTo(midX, midY);
-      const endX = bodyLength * 0.13;
-      const endY = side * (bodyHeight * 0.35 + legWave * 0.5);
-      ctx.lineTo(endX, endY);
-      ctx.stroke();
-
-      // Claws (multiple claws per leg)
-      ctx.strokeStyle = 'rgba(100, 120, 140, 0.9)';
-      ctx.lineWidth = 1.5;
+      // Draw claws at tip (three small curved claws)
+  ctx.fillStyle = 'rgba(80,100,120,0.95)';
+  // reduce claw spread for back legs to match shorter reach
+  const clawSpread = (6 + power * 6) * (isBackPair ? 0.5 : 1);
       for (let c = -1; c <= 1; c++) {
         ctx.beginPath();
+        // small triangle/arc for claw
+        const tipX = endX + (c * 0.012 * bodyLength) - (stroke * 1.5);
+        const tipY = endY + (c * 1.8);
         ctx.moveTo(endX, endY);
-        ctx.lineTo(endX + bodyLength * 0.04, endY + side * bodyHeight * 0.08 + c * 2);
-        ctx.stroke();
+        ctx.lineTo(tipX + (side * 3), tipY - 2);
+        ctx.lineTo(tipX + (side * 2), tipY + 3);
+        ctx.closePath();
+        ctx.fill();
       }
 
-      // Leg shading
-      ctx.strokeStyle = 'rgba(120, 145, 165, 0.4)';
-      ctx.lineWidth = 1;
+      // small highlight along arm
+      ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+      ctx.lineWidth = 0.8;
       ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(midX * 0.9, midY * 0.9);
+      ctx.moveTo(shoulderX, shoulderY - 0.5);
+      ctx.quadraticCurveTo(cpX, cpY - 0.8, endX - 1, endY - 1);
       ctx.stroke();
 
       ctx.restore();
@@ -506,10 +662,10 @@ function drawTardigrade() {
   [-1, 1].forEach(side => {
     const eyeY = side * bodyHeight * 0.25;
 
-    // Eye spot
-    const eyeGradient = ctx.createRadialGradient(eyeX, eyeY, 0, eyeX, eyeY, 2.5);
-    eyeGradient.addColorStop(0, 'rgba(100, 50, 40, 0.8)');
-    eyeGradient.addColorStop(1, 'rgba(140, 90, 80, 0.4)');
+  // Eye spot (green photoreceptors)
+  const eyeGradient = ctx.createRadialGradient(eyeX, eyeY, 0, eyeX, eyeY, 2.5);
+  eyeGradient.addColorStop(0, 'rgba(160, 240, 160, 0.95)');
+  eyeGradient.addColorStop(1, 'rgba(40, 110, 50, 0.6)');
     ctx.fillStyle = eyeGradient;
     ctx.beginPath();
     ctx.arc(eyeX, eyeY, 2.5, 0, Math.PI * 2);
@@ -576,13 +732,7 @@ function drawCyanobacterium(c) {
 
   // Draw mucilage sheath around entire filament
   const totalLength = c.segments.length > 0 ? c.segments[c.segments.length - 1].offset + c.segments[0].radius * 2 : 0;
-  const sheathGradient = ctx.createLinearGradient(-c.segments[0].radius, -totalLength/2, c.segments[0].radius, totalLength/2);
-  sheathGradient.addColorStop(0, 'rgba(100, 200, 255, 0.15)');
-  sheathGradient.addColorStop(0.5, 'rgba(100, 220, 255, 0.25)');
-  sheathGradient.addColorStop(1, 'rgba(100, 200, 255, 0.15)');
-  ctx.fillStyle = sheathGradient;
-  ctx.fillRect(-c.segments[0].radius * 1.5, -c.segments[0].radius,
-               c.segments[0].radius * 3, totalLength + c.segments[0].radius * 2);
+  // No solid rectangular backdrop — keep the filament background transparent so cells blend with level
 
   // Draw each cell segment
   c.segments.forEach((segment, index) => {
@@ -776,7 +926,12 @@ function drawUI() {
   ctx.textAlign = 'right';
   ctx.fillText(`Level ${currentLevel}: ${level.name}`, canvas.width - 10, 30);
   ctx.font = '14px Arial';
-  ctx.fillText(`Score: ${score} / ${level.targetScore}`, canvas.width - 10, 50);
+  // Show remaining cyanobacteria filaments and, for level 2, remaining fungus
+  if (currentLevel === 2) {
+    ctx.fillText(`Remaining filaments: ${cyanobacteria.length}  |  Fungus: ${fungusCells.length}`, canvas.width - 10, 50);
+  } else {
+    ctx.fillText(`Remaining filaments: ${cyanobacteria.length}`, canvas.width - 10, 50);
+  }
 
   // Game over or level complete
   if (gameState === 'gameOver') {
@@ -790,8 +945,8 @@ function drawUI() {
 
     ctx.fillStyle = '#FFF';
     ctx.font = '24px Arial';
-    ctx.fillText(`Final Score: ${score}`, canvas.width / 2, canvas.height / 2 + 20);
-    ctx.fillText('Press R to Restart', canvas.width / 2, canvas.height / 2 + 60);
+    ctx.fillText(`Final filaments eaten.`, canvas.width / 2, canvas.height / 2 + 20);
+  ctx.fillText('Restart: R', canvas.width / 2, canvas.height / 2 + 60);
   }
 
   if (gameState === 'levelComplete') {
@@ -803,15 +958,79 @@ function drawUI() {
     ctx.textAlign = 'center';
     ctx.fillText('LEVEL COMPLETE!', canvas.width / 2, canvas.height / 2 - 30);
 
-    ctx.fillStyle = '#FFF';
-    ctx.font = '24px Arial';
-    ctx.fillText(`Score: ${score}`, canvas.width / 2, canvas.height / 2 + 20);
-
+  ctx.fillStyle = '#FFF';
+  ctx.font = '24px Arial';
+  // When level 2 completes, also report remaining fungus so the player sees both counts
+  if (currentLevel === 2) {
+    ctx.fillText(`Filaments remaining: ${cyanobacteria.length}  |  Fungus remaining: ${fungusCells.length}`, canvas.width / 2, canvas.height / 2 + 20);
+  } else {
+    ctx.fillText(`Filaments remaining: ${cyanobacteria.length}`, canvas.width / 2, canvas.height / 2 + 20);
+  }
     if (currentLevel < Object.keys(LEVELS).length) {
       ctx.fillText('Press ENTER for Next Level', canvas.width / 2, canvas.height / 2 + 60);
     } else {
-      ctx.fillText('YOU WIN! Press R to Restart', canvas.width / 2, canvas.height / 2 + 60);
+  ctx.fillText('YOU WIN! Restart: R', canvas.width / 2, canvas.height / 2 + 60);
     }
+  }
+
+  // Level start prompt box (instructions before the level begins)
+  if (gameState === 'levelStart') {
+    const boxW = Math.min(720, canvas.width - 80);
+    const boxH = 160;
+    const boxX = (canvas.width - boxW) / 2;
+    const boxY = (canvas.height - boxH) / 2;
+    const radius = 12;
+
+    // subtle shadow behind the box
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.fillRect(boxX + 6, boxY + 8, boxW, boxH);
+
+    // rounded box background
+    ctx.beginPath();
+    ctx.moveTo(boxX + radius, boxY);
+    ctx.lineTo(boxX + boxW - radius, boxY);
+    ctx.quadraticCurveTo(boxX + boxW, boxY, boxX + boxW, boxY + radius);
+    ctx.lineTo(boxX + boxW, boxY + boxH - radius);
+    ctx.quadraticCurveTo(boxX + boxW, boxY + boxH, boxX + boxW - radius, boxY + boxH);
+    ctx.lineTo(boxX + radius, boxY + boxH);
+    ctx.quadraticCurveTo(boxX, boxY + boxH, boxX, boxY + boxH - radius);
+    ctx.lineTo(boxX, boxY + radius);
+    ctx.quadraticCurveTo(boxX, boxY, boxX + radius, boxY);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(18, 24, 30, 0.92)';
+    ctx.fill();
+
+    // box border
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Title
+    ctx.fillStyle = '#FFF';
+    ctx.font = '20px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('Level Start - ' + level.name, boxX + boxW / 2, boxY + 32);
+
+    // Instruction text per level
+    ctx.font = '14px Arial';
+    if (currentLevel === 1) {
+      const msg = 'Eat all the Cyanobacteria to grow!';
+      ctx.fillText(msg, boxX + boxW / 2, boxY + 66);
+    } else if (currentLevel === 2) {
+      const line1 = 'Eat all the Cyanobacteria and Fungus.';
+      const line2 = 'Beware: eating Cyanobacteria slows you down, while eating Fungus speeds you up!';
+      ctx.fillText(line1, boxX + boxW / 2, boxY + 60);
+      // smaller secondary line
+      ctx.font = '13px Arial';
+      ctx.fillStyle = '#E6E6E6';
+      ctx.fillText(line2, boxX + boxW / 2, boxY + 84);
+      ctx.fillStyle = '#FFF';
+    }
+
+    // Start hint
+    ctx.font = '14px Arial';
+    ctx.fillStyle = '#BFDFFF';
+    ctx.fillText('Press SPACE to start', boxX + boxW / 2, boxY + boxH - 28);
   }
 }
 
@@ -851,8 +1070,8 @@ function update() {
   const level = LEVELS[currentLevel];
   levelTimer++;
 
-  // Swimming animation phase advances continuously
-  player.swimPhase += 0.08; // controls bobbing speed
+  // Swimming animation phase advances continuously (slower for reduced animation)
+  player.swimPhase += 0.04; // controls bobbing speed (50% slower)
 
   // Gentle auto-drift to simulate swimming if no input (keeps life-like motion)
   // Use velocity-based movement so the tardigrade can swim in multiple directions
@@ -869,6 +1088,8 @@ function update() {
     player.lastDirX = moveX / mag;
     player.lastDirY = moveY / mag;
     player.direction = player.lastDirX >= 0 ? 1 : -1;
+    // Update target facing angle based on last movement (inverted by PI earlier)
+    player.targetFacingAngle = Math.atan2(player.lastDirY, player.lastDirX) + Math.PI;
     // head should move in the direction of movement
     player.x += player.vx;
     player.y += player.vy;
@@ -878,9 +1099,13 @@ function update() {
   }
 
   // Update facing angle so the tardigrade always faces the last movement direction
-  // Inverted: add PI so the visual head faces the opposite direction of the movement vector
-  // If the player hasn't moved yet, lastDir defaults to (1,0) so facingAngle is PI (facing left)
-  player.facingAngle = Math.atan2(player.lastDirY, player.lastDirX) + Math.PI;
+  // Smoothly interpolate facingAngle toward targetFacingAngle using shortest-path interpolation
+  const a = player.facingAngle || 0;
+  const b = player.targetFacingAngle || a;
+  // compute shortest angular difference
+  let diff = (b - a + Math.PI * 3) % (Math.PI * 2) - Math.PI;
+  const rotateSpeed = 0.12; // radians per frame smoothing factor
+  player.facingAngle = a + diff * rotateSpeed;
 
   // Mouth chomp timer decrement
   if (player.mouthOpen) {
@@ -968,6 +1193,44 @@ function update() {
       const styletTipX = stylet.x + stylet.dirX * stylet.length;
       const styletTipY = stylet.y + stylet.dirY * stylet.length;
 
+      // Check if stylet hit a fungus cell (allow eating fungus)
+      for (let fi = fungusCells.length - 1; fi >= 0; fi--) {
+        const f = fungusCells[fi];
+        const fdx = styletTipX - f.x;
+        const fdy = styletTipY - f.y;
+        const fdist = Math.hypot(fdx, fdy);
+        if (fdist < f.r + 4) {
+          // shrink fungus gradually (10% per hit)
+          f.r *= 0.9;
+          // disable stylet after eating
+          stylet.active = false;
+          // Scale stylet by 0.5% when fungus is eaten
+          stylet.maxLength = stylet.maxLength * 1.005;
+          stylet.length = Math.min(stylet.length * 1.005, stylet.maxLength);
+          // Grow the tardigrade by 2% when it eats fungus, preserving center
+          const FUNGUS_GROWTH = 1.005;
+          if (typeof centerX !== 'undefined' && typeof centerY !== 'undefined') {
+            const oldCenterX = centerX;
+            const oldCenterY = centerY;
+            player.width = player.width * FUNGUS_GROWTH;
+            player.height = player.height * FUNGUS_GROWTH;
+            // Reposition so center remains the same
+            player.x = oldCenterX - player.width / 2;
+            player.y = oldCenterY - player.height / 2;
+            // Keep player in bounds after growth
+            player.x = Math.max(0, Math.min(canvas.width - player.width, player.x));
+            player.y = Math.max(0, Math.min(canvas.height - player.height, player.y));
+          }
+          // Slow the tardigrade by 5% when it eats fungus (small penalty)
+          player.speed = (player.speed || 1) * 0.95;
+          // Prevent speed from becoming impractically small
+          player.speed = Math.max(0.3, player.speed);
+          // remove fungus if it's very small
+          if (f.r < 6) fungusCells.splice(fi, 1);
+          break;
+        }
+      }
+
       // Check if stylet hit cyanobacterium
       for (let i = cyanobacteria.length - 1; i >= 0; i--) {
         const c = cyanobacteria[i];
@@ -991,14 +1254,43 @@ function update() {
             // Eat 1 segment for predictable scoring (value = 1 point per segment)
             c.segments.splice(j, 1);
 
+            // Grow the tardigrade by 2.5% per cyanobacteria segment eaten
+            const GROWTH_FACTOR = 1.025;
+            // centerX/centerY are defined above in this block as the player's center
+            if (typeof centerX !== 'undefined' && typeof centerY !== 'undefined') {
+              const oldCenterX = centerX;
+              const oldCenterY = centerY;
+
+              player.width = player.width * GROWTH_FACTOR;
+              player.height = player.height * GROWTH_FACTOR;
+
+              // As the tardigrade grows, its feeding stylet should scale up slightly (0.5%)
+              stylet.maxLength = stylet.maxLength * 1.005;
+              // If a stylet is currently extended, scale its current length proportionally and clamp
+              stylet.length = Math.min(stylet.length * 1.005, stylet.maxLength);
+
+              // Reposition top-left so the center remains the same
+              player.x = oldCenterX - player.width / 2;
+              player.y = oldCenterY - player.height / 2;
+
+              // Keep player in bounds after growth
+              player.x = Math.max(0, Math.min(canvas.width - player.width, player.x));
+              player.y = Math.max(0, Math.min(canvas.height - player.height, player.y));
+            }
+
             // Recalculate offsets for remaining segments
             c.segments.forEach((seg, idx) => {
               seg.offset = idx * (seg.radius * 2 - 1);
             });
 
-            // Award 1 point per segment eaten
-            score += 1;
-            scoreElement.textContent = `Score: ${score}`;
+            // Speed up slightly when eating cyanobacteria: +2.5% per segment (only on level 2)
+            if (currentLevel === 2) {
+              player.speed = (player.speed || 1) * 1.025;
+              // Cap maximum speed to avoid runaway (sensible upper bound)
+              player.speed = Math.min(3.0, player.speed);
+            }
+
+            // No score: eating simply removes the segment and contributes to filament depletion
             stylet.active = false;
 
             // If all segments eaten, remove filament (do NOT respawn)
@@ -1022,6 +1314,14 @@ function update() {
   // Update cyanobacteria
   cyanobacteria.forEach(c => {
     if (c.segments.length === 0) return; // Skip empty filaments
+
+    // clamp cyanobacteria velocity to max speed
+    const speed = Math.hypot(c.vx, c.vy) || 0;
+    if (speed > CYANO_MAX_SPEED) {
+      const scale = CYANO_MAX_SPEED / speed;
+      c.vx *= scale;
+      c.vy *= scale;
+    }
 
     c.x += c.vx;
     c.y += c.vy;
@@ -1056,6 +1356,55 @@ function update() {
         c.vy += (dy / dist) * push;
       }
     });
+
+    // Bounce off player for bouncy filaments (20% chance filaments were flagged at creation)
+    if (c.bouncy) {
+      const playerCenterX = player.x + player.width / 2;
+      const playerCenterY = player.y + player.height / 2;
+      const dxp = c.x - playerCenterX;
+      const dyp = c.y - playerCenterY;
+      const distp = Math.hypot(dxp, dyp) || 1;
+      const playerRadius = Math.max(player.width, player.height) * 0.45;
+      if (distp < playerRadius + (Math.max(...c.segments.map(s=>s.radius)) + 2)) {
+        // reflect velocity away from player and give a small speed boost
+        const nx = dxp / distp;
+        const ny = dyp / distp;
+        const dot = c.vx * nx + c.vy * ny;
+        // reflect vector
+        c.vx = c.vx - 2 * dot * nx;
+        c.vy = c.vy - 2 * dot * ny;
+        // add small nudge outward
+        c.vx += nx * 0.6;
+        c.vy += ny * 0.6;
+      }
+    }
+
+    // Slow effect and potential sticking to fungus cells
+    fungusCells.forEach(f => {
+      const dx = c.x - f.x;
+      const dy = c.y - f.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      if (dist < f.r + 6) {
+        if (c.stuckOnFungus && !c.stuckTo) {
+          // Attach this filament to the fungus: zero velocity and snap to perimeter
+          const nx = dx / dist;
+          const ny = dy / dist;
+          c.vx = 0;
+          c.vy = 0;
+          c.x = f.x + nx * (f.r + 2);
+          c.y = f.y + ny * (f.r + 2);
+          c.stuckTo = f; // remember attached fungus
+        } else if (!c.stuckTo) {
+          // Non-sticky filaments are simply slowed
+          c.vx *= 0.5;
+          c.vy *= 0.5;
+        }
+      }
+      // If fungus moved away or was removed, release attached filaments
+      if (c.stuckTo && c.stuckTo !== f) {
+        // keep until the original fungus is changed; nothing to do here
+      }
+    });
   });
 
   // Update nematodes
@@ -1066,11 +1415,11 @@ function update() {
     const dy = playerCenterY - n.y;
     const distToPlayer = Math.sqrt(dx * dx + dy * dy);
 
-    // Hunt player if close
+    // Hunt player if close (acceleration reduced by 50%)
     if (distToPlayer < 150) {
       n.huntingPlayer = true;
-      n.vx += (dx / distToPlayer) * 0.1;
-      n.vy += (dy / distToPlayer) * 0.1;
+      n.vx += (dx / distToPlayer) * 0.05;
+      n.vy += (dy / distToPlayer) * 0.05;
     } else {
       n.huntingPlayer = false;
     }
@@ -1109,6 +1458,17 @@ function update() {
         n.vy += (dy / dist) * 0.5;
       }
     });
+
+    // Slow effect from fungus cells for nematodes
+    fungusCells.forEach(f => {
+      const dx = n.x - f.x;
+      const dy = n.y - f.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      if (dist < f.r + n.height) {
+        n.vx *= 0.5;
+        n.vy *= 0.5;
+      }
+    });
   });
 
   // Update UV zones - check if player is in danger zone
@@ -1123,12 +1483,61 @@ function update() {
     }
   });
 
+  // Push background plant debris when player moves over them
+  // Player center used as approximate interaction point (reuse previously computed values)
+
+  backgroundParticles.forEach(p => {
+    if (p.type !== 'debrisLeaf' && p.type !== 'debrisTwig') return;
+
+    // simple circular overlap check using particle extents
+    const dx = p.x - playerCenterX;
+    const dy = p.y - playerCenterY;
+    const dist = Math.hypot(dx, dy) || 1;
+
+    // effective particle radius
+    const pr = (p.w ? Math.max(p.w, p.h || 0) : (p.length || 6)) * 0.6 + 4;
+
+    if (dist < playerRadius + pr) {
+      // compute push direction away from player center
+      const pushDirX = dx / dist;
+      const pushDirY = dy / dist;
+      // use player's current velocity for impulse (if any), fall back to small constant
+      const playerVX = player.vx || 0;
+      const playerVY = player.vy || 0;
+      const impulse = 0.6 + Math.hypot(playerVX, playerVY) * 0.8;
+
+      // apply impulse scaled by overlap
+      const overlap = Math.max(0, playerRadius + pr - dist);
+      const force = impulse * (overlap / (playerRadius + pr));
+      // scale interactions so debris moves only a small fraction of computed force
+      const INTERACTION_SPEED_SCALE = 0.05; // 5%
+
+      p.vx += pushDirX * force * INTERACTION_SPEED_SCALE;
+      p.vy += pushDirY * force * 0.6 * INTERACTION_SPEED_SCALE; // less vertical push for realism
+
+      // small angular kick for rotation (also scaled)
+      if (p.va !== undefined) p.va += (Math.random() - 0.5) * 0.02 * (force * INTERACTION_SPEED_SCALE);
+
+      // clamp particle velocity to avoid extreme speeds
+      const maxV = 2.0 * INTERACTION_SPEED_SCALE;
+      p.vx = Math.max(-maxV, Math.min(maxV, p.vx));
+      p.vy = Math.max(-maxV, Math.min(maxV, p.vy));
+    }
+  });
+
   // water droplets removed
 
   // Check level completion
-  // Level completes when all cyanobacteria are eaten OR targetScore reached
-  if ((cyanobacteria.length === 0 || score >= level.targetScore) && gameState === 'playing') {
-    gameState = 'levelComplete';
+  if (gameState === 'playing') {
+    if (currentLevel === 2) {
+      // Level 2 requires both cyanobacteria and fungus to be cleared
+      if (cyanobacteria.length === 0 && fungusCells.length === 0) {
+        gameState = 'levelComplete';
+      }
+    } else {
+      // Default: level completes when all cyanobacteria are eaten
+      if (cyanobacteria.length === 0) gameState = 'levelComplete';
+    }
   }
 }
 
@@ -1162,50 +1571,135 @@ function draw() {
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
       ctx.fill();
-    } else if (p.type === 'plankton') {
-      // drift plankton slightly each frame
+    } else if (p.type === 'debrisLeaf') {
+      // leaf fragment: rotate and draw an elongated oval with a midrib
+      p.angle += p.va;
       p.x += p.vx;
-      p.y += p.vy + Math.sin(Date.now() * 0.001 + p.x * 0.01) * 0.05;
+      p.y += p.vy + Math.sin(Date.now() * 0.001 + p.x * 0.01) * 0.03;
 
       // wrap around edges
-      if (p.x < -10) p.x = canvas.width + 10;
-      if (p.x > canvas.width + 10) p.x = -10;
-      if (p.y < -10) p.y = canvas.height + 10;
-      if (p.y > canvas.height + 10) p.y = -10;
+      if (p.x < -20) p.x = canvas.width + 20;
+      if (p.x > canvas.width + 20) p.x = -20;
+      if (p.y < -20) p.y = canvas.height + 20;
+      if (p.y > canvas.height + 20) p.y = -20;
 
-      ctx.fillStyle = `rgba(220,255,230,${p.alpha})`;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.angle);
+      // color based on hue
+      ctx.fillStyle = `hsla(${p.hue}, 40%, 35%, ${p.alpha})`;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, p.w, p.h, 0, 0, Math.PI * 2);
       ctx.fill();
+      // midrib
+      ctx.strokeStyle = `hsla(${p.hue - 20}, 30%, 20%, ${p.alpha * 0.9})`;
+      ctx.lineWidth = Math.max(0.6, p.w * 0.06);
+      ctx.beginPath();
+      ctx.moveTo(0, -p.h);
+      ctx.lineTo(0, p.h);
+      ctx.stroke();
+      ctx.restore();
+    } else if (p.type === 'debrisTwig') {
+      // twig: small rotated line with slight curvature
+      p.angle += p.va;
+      p.x += p.vx;
+      p.y += p.vy;
+
+      if (p.x < -30) p.x = canvas.width + 30;
+      if (p.x > canvas.width + 30) p.x = -30;
+      if (p.y < -30) p.y = canvas.height + 30;
+      if (p.y > canvas.height + 30) p.y = -30;
+
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.angle);
+      ctx.strokeStyle = `hsla(${p.hue}, 30%, 20%, ${p.alpha})`;
+      ctx.lineWidth = p.thickness;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      // a slight curve
+      ctx.moveTo(-p.length / 2, 0);
+      ctx.quadraticCurveTo(0, (Math.random() - 0.5) * p.length * 0.1, p.length / 2, 0);
+      ctx.stroke();
+      // small offshoots
+      ctx.lineWidth = Math.max(0.6, p.thickness * 0.6);
+      for (let o = 0; o < 2; o++) {
+        const ox = (Math.random() * p.length) - p.length / 2;
+        ctx.beginPath();
+        ctx.moveTo(ox, 0);
+        ctx.lineTo(ox + (Math.random() - 0.5) * 4, (Math.random() - 0.5) * 4);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
   });
 
-  // Draw obstacles (rocks / debris)
+  // Draw obstacles (oblong rocks / debris)
   obstacles.forEach(ob => {
-    // rock shadow
+    // compute oblong axes based on radius with random aspect for variety
+    const axisX = ob.r * (0.9 + (Math.sin(ob.x + ob.y) * 0.15));
+    const axisY = ob.r * (0.55 + (Math.cos(ob.x - ob.y) * 0.15));
+    const rotation = (ob.angle || 0) + 0.3; // give a slight rotated look
+
+    // shadow (flattened ellipse)
+    ctx.save();
+    ctx.translate(ob.x + 3, ob.y + 4);
+    ctx.rotate(rotation);
     ctx.fillStyle = 'rgba(0,0,0,0.08)';
     ctx.beginPath();
-    ctx.ellipse(ob.x + 3, ob.y + 3, ob.r * 1.05, ob.r * 0.7, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, axisX * 1.05, axisY * 0.9, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
 
-    // rock body with texture
-    const rockGrad = ctx.createRadialGradient(ob.x - ob.r * 0.3, ob.y - ob.r * 0.3, 0, ob.x, ob.y, ob.r);
-    rockGrad.addColorStop(0, 'rgba(120,110,100,0.9)');
+    // oblong body with gradient (use an off-center radial gradient mapped to the ellipse center)
+    const rockGrad = ctx.createRadialGradient(ob.x - axisX * 0.3, ob.y - axisY * 0.25, 0, ob.x, ob.y, Math.max(axisX, axisY));
+    rockGrad.addColorStop(0, 'rgba(120,110,100,0.95)');
     rockGrad.addColorStop(1, 'rgba(80,70,65,0.95)');
+
+    ctx.save();
+    ctx.translate(ob.x, ob.y);
+    ctx.rotate(rotation);
     ctx.fillStyle = rockGrad;
     ctx.beginPath();
-    ctx.arc(ob.x, ob.y, ob.r, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, axisX, axisY, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // small highlight
-    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    // highlight streak along major axis
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+    ctx.lineWidth = Math.max(1, axisX * 0.12);
     ctx.beginPath();
-    ctx.arc(ob.x - ob.r * 0.4, ob.y - ob.r * 0.35, ob.r * 0.35, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.moveTo(-axisX * 0.45, -axisY * 0.25);
+    ctx.quadraticCurveTo(0, -axisY * 0.5, axisX * 0.45, -axisY * 0.15);
+    ctx.stroke();
+
+    ctx.restore();
   });
 
   // Draw hazards first (background layer)
   uvLightZones.forEach(drawUVZone);
+
+  // Draw fungus cells (level 2 slow zones)
+  fungusCells.forEach(f => {
+    const pulse = Math.sin(Date.now() * 0.004 + f.pulsePhase) * 0.1 + 1;
+    const r = f.r * pulse;
+    const grad = ctx.createRadialGradient(f.x - r * 0.25, f.y - r * 0.2, 0, f.x, f.y, r);
+    // Mustard center -> darker outer ring
+    grad.addColorStop(0, 'rgba(245,220,105,0.95)'); // bright mustard
+    grad.addColorStop(0.6, 'rgba(200,150,40,0.85)'); // mid mustard
+    grad.addColorStop(1, 'rgba(110,70,20,0.8)'); // dark outer ring
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    // subtle spores
+    ctx.fillStyle = 'rgba(255,245,200,0.08)';
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + Date.now() * 0.0005;
+      ctx.beginPath();
+      ctx.arc(f.x + Math.cos(a) * r * 0.6, f.y + Math.sin(a) * r * 0.6, 1.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
 
   // pickups removed
 
