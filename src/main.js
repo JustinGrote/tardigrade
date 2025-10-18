@@ -325,12 +325,7 @@ function initLevel(levelNum) {
 
   // Reset game state
   levelTimer = 0;
-  // For level 1 and level 2 show a start prompt and wait for the player to press Space to begin
-  if (levelNum === 1 || levelNum === 2) {
-    gameState = 'levelStart';
-  } else {
-    gameState = 'playing';
-  }
+  gameState = 'playing';
 }
 
 // Start first level
@@ -345,18 +340,12 @@ window.addEventListener('keydown', (e) => {
     extendStylet();
   }
 
-  // Start level when in levelStart state (Spacebar)
-  if (e.key === ' ' && gameState === 'levelStart') {
-    e.preventDefault();
-    gameState = 'playing';
-  }
-
-  // Restart current level: pressing 'r' will reinitialize the current level
+  // Full restart: pressing 'r' reloads the page to completely reset runtime state
   if (e.key.toLowerCase() === 'r') {
+    // Prevent default (in case bound to other browser shortcuts) and perform a hard reload
     e.preventDefault();
-    // Reset health and reinitialize the current level cleanly
-    health = 3;
-    initLevel(currentLevel);
+    // Use location.reload to recreate the page and clear all memory/state (same as browser refresh)
+    window.location.reload();
   }
 
   // Next level
@@ -926,12 +915,9 @@ function drawUI() {
   ctx.textAlign = 'right';
   ctx.fillText(`Level ${currentLevel}: ${level.name}`, canvas.width - 10, 30);
   ctx.font = '14px Arial';
-  // Show remaining cyanobacteria filaments and, for level 2, remaining fungus
-  if (currentLevel === 2) {
-    ctx.fillText(`Remaining filaments: ${cyanobacteria.length}  |  Fungus: ${fungusCells.length}`, canvas.width - 10, 50);
-  } else {
-    ctx.fillText(`Remaining filaments: ${cyanobacteria.length}`, canvas.width - 10, 50);
-  }
+  ctx.fillText(`Remaining filaments: ${cyanobacteria.length}`, canvas.width - 10, 50);
+  // Also show remaining fungus count for all levels
+  ctx.fillText(`Remaining fungus: ${fungusCells.length}`, canvas.width - 10, 70);
 
   // Game over or level complete
   if (gameState === 'gameOver') {
@@ -960,77 +946,15 @@ function drawUI() {
 
   ctx.fillStyle = '#FFF';
   ctx.font = '24px Arial';
-  // When level 2 completes, also report remaining fungus so the player sees both counts
-  if (currentLevel === 2) {
-    ctx.fillText(`Filaments remaining: ${cyanobacteria.length}  |  Fungus remaining: ${fungusCells.length}`, canvas.width / 2, canvas.height / 2 + 20);
-  } else {
-    ctx.fillText(`Filaments remaining: ${cyanobacteria.length}`, canvas.width / 2, canvas.height / 2 + 20);
-  }
+  ctx.fillText(`Filaments remaining: ${cyanobacteria.length}`, canvas.width / 2, canvas.height / 2 + 20);
+  // show fungus remaining in level complete overlay as well
+  ctx.fillText(`Fungus remaining: ${fungusCells.length}`, canvas.width / 2, canvas.height / 2 + 50);
+
     if (currentLevel < Object.keys(LEVELS).length) {
       ctx.fillText('Press ENTER for Next Level', canvas.width / 2, canvas.height / 2 + 60);
     } else {
   ctx.fillText('YOU WIN! Restart: R', canvas.width / 2, canvas.height / 2 + 60);
     }
-  }
-
-  // Level start prompt box (instructions before the level begins)
-  if (gameState === 'levelStart') {
-    const boxW = Math.min(720, canvas.width - 80);
-    const boxH = 160;
-    const boxX = (canvas.width - boxW) / 2;
-    const boxY = (canvas.height - boxH) / 2;
-    const radius = 12;
-
-    // subtle shadow behind the box
-    ctx.fillStyle = 'rgba(0,0,0,0.28)';
-    ctx.fillRect(boxX + 6, boxY + 8, boxW, boxH);
-
-    // rounded box background
-    ctx.beginPath();
-    ctx.moveTo(boxX + radius, boxY);
-    ctx.lineTo(boxX + boxW - radius, boxY);
-    ctx.quadraticCurveTo(boxX + boxW, boxY, boxX + boxW, boxY + radius);
-    ctx.lineTo(boxX + boxW, boxY + boxH - radius);
-    ctx.quadraticCurveTo(boxX + boxW, boxY + boxH, boxX + boxW - radius, boxY + boxH);
-    ctx.lineTo(boxX + radius, boxY + boxH);
-    ctx.quadraticCurveTo(boxX, boxY + boxH, boxX, boxY + boxH - radius);
-    ctx.lineTo(boxX, boxY + radius);
-    ctx.quadraticCurveTo(boxX, boxY, boxX + radius, boxY);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(18, 24, 30, 0.92)';
-    ctx.fill();
-
-    // box border
-    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    // Title
-    ctx.fillStyle = '#FFF';
-    ctx.font = '20px Arial';
-    ctx.textAlign = 'center';
-    ctx.fillText('Level Start - ' + level.name, boxX + boxW / 2, boxY + 32);
-
-    // Instruction text per level
-    ctx.font = '14px Arial';
-    if (currentLevel === 1) {
-      const msg = 'Eat all the Cyanobacteria to grow!';
-      ctx.fillText(msg, boxX + boxW / 2, boxY + 66);
-    } else if (currentLevel === 2) {
-      const line1 = 'Eat all the Cyanobacteria and Fungus.';
-      const line2 = 'Beware: eating Cyanobacteria slows you down, while eating Fungus speeds you up!';
-      ctx.fillText(line1, boxX + boxW / 2, boxY + 60);
-      // smaller secondary line
-      ctx.font = '13px Arial';
-      ctx.fillStyle = '#E6E6E6';
-      ctx.fillText(line2, boxX + boxW / 2, boxY + 84);
-      ctx.fillStyle = '#FFF';
-    }
-
-    // Start hint
-    ctx.font = '14px Arial';
-    ctx.fillStyle = '#BFDFFF';
-    ctx.fillText('Press SPACE to start', boxX + boxW / 2, boxY + boxH - 28);
   }
 }
 
@@ -1208,7 +1132,7 @@ function update() {
           stylet.maxLength = stylet.maxLength * 1.005;
           stylet.length = Math.min(stylet.length * 1.005, stylet.maxLength);
           // Grow the tardigrade by 2% when it eats fungus, preserving center
-          const FUNGUS_GROWTH = 1.005;
+          const FUNGUS_GROWTH = 1.02;
           if (typeof centerX !== 'undefined' && typeof centerY !== 'undefined') {
             const oldCenterX = centerX;
             const oldCenterY = centerY;
@@ -1221,10 +1145,6 @@ function update() {
             player.x = Math.max(0, Math.min(canvas.width - player.width, player.x));
             player.y = Math.max(0, Math.min(canvas.height - player.height, player.y));
           }
-          // Slow the tardigrade by 5% when it eats fungus (small penalty)
-          player.speed = (player.speed || 1) * 0.95;
-          // Prevent speed from becoming impractically small
-          player.speed = Math.max(0.3, player.speed);
           // remove fungus if it's very small
           if (f.r < 6) fungusCells.splice(fi, 1);
           break;
@@ -1254,8 +1174,8 @@ function update() {
             // Eat 1 segment for predictable scoring (value = 1 point per segment)
             c.segments.splice(j, 1);
 
-            // Grow the tardigrade by 2.5% per cyanobacteria segment eaten
-            const GROWTH_FACTOR = 1.025;
+            // Grow the tardigrade by 2% per segment eaten while keeping its center fixed
+            const GROWTH_FACTOR = 1.02;
             // centerX/centerY are defined above in this block as the player's center
             if (typeof centerX !== 'undefined' && typeof centerY !== 'undefined') {
               const oldCenterX = centerX;
@@ -1282,13 +1202,6 @@ function update() {
             c.segments.forEach((seg, idx) => {
               seg.offset = idx * (seg.radius * 2 - 1);
             });
-
-            // Speed up slightly when eating cyanobacteria: +2.5% per segment (only on level 2)
-            if (currentLevel === 2) {
-              player.speed = (player.speed || 1) * 1.025;
-              // Cap maximum speed to avoid runaway (sensible upper bound)
-              player.speed = Math.min(3.0, player.speed);
-            }
 
             // No score: eating simply removes the segment and contributes to filament depletion
             stylet.active = false;
