@@ -10,9 +10,11 @@ canvas.height = 600;
 // score removed — level progression is now solely determined by cyanobacteria depletion
 let keys = {};
 let gameState = 'playing'; // 'playing', 'gameOver', 'levelComplete', 'paused'
-let currentLevel = 1;
+let currentLevel = 3;
 let levelTimer = 0;
-let health = 3;
+let health = 4;
+// Running score across the play session (persists across levels unless player restarts the level)
+let score = 0;
 
 // Level configurations
 const LEVELS = {
@@ -22,6 +24,7 @@ const LEVELS = {
     background: '#8FBCE6',
   cyanobacteriaCount: 6,
     hazards: [],
+    fungusCount: 0,
     targetScore: 50,
     description: 'Navigate the water droplet.'
   },
@@ -35,20 +38,42 @@ const LEVELS = {
     description: 'Hunt in the moss. Watch for nematode predators!'
   },
   3: {
-    name: 'Soil Microworld',
+    // Deep Sea variant
+    name: 'Deep Sea',
+    // Aegean blue background
+    background: '#1CA9C9',
+    cyanobacteriaCount: 8,
+    // add predators for a bit more challenge in this version
+    hazards: ['nematodes'],
+    targetScore: 100,
+  nematodeCount: 2,
+    description: 'Hunt in the moss. Watch for nematode predators!'
+  }
+  ,
+  4: {
+    // Level 4 is a copy of level 3 (Soil Microworld)
+    name: 'Soil Microworld (II)',
     background: '#E6D5CC',
-  cyanobacteriaCount: 10,
+    cyanobacteriaCount: 10,
     hazards: ['nematodes', 'uvLight'],
     targetScore: 150,
     nematodeCount: 3,
     uvLightCount: 2,
-    description: 'Survive the soil. UV zones and predators threaten!'
+    description: 'Duplicate of Soil Microworld; additional challenge.'
   }
 };
 
 // Gameplay constants
 // Previous cyanobacteria random speed used multiplier 0.75. To make their max speed 50% of current, halve it.
 const CYANO_MAX_SPEED = 0.75 * 0.5; // 0.375
+// Nematode hunt radius (was 75) — increase by 25% per request
+const NEMATODE_HUNT_RADIUS = Math.round(75 * 1.25); // ~94
+// Nematode cooldown after hitting player (frames; 60fps => 5s = 300 frames)
+const NEMATODE_HIT_COOLDOWN_FRAMES = 60 * 5;
+// Nematode hunt acceleration (reduced magnitude for gentler pursuit)
+const NEMATODE_ACCEL = 0.025;
+// Cap nematode maximum speed as a factor of their base 'speed'
+const NEMATODE_MAX_SPEED_FACTOR = 0.75;
 
 // Default player (tardigrade) size — used to reset size each level
 // Elongated by 24% as requested
@@ -158,6 +183,7 @@ function createNematode() {
     angle: Math.random() * Math.PI * 2,
     wigglePhase: Math.random() * Math.PI * 2,
     huntingPlayer: false
+    , cooldownTimer: 0
   };
 }
 
@@ -285,10 +311,10 @@ function initLevel(levelNum) {
     }
   }
 
-  // Level 2 fungus fields
+  // Fungus fields for all levels (use level-specific count if provided)
   fungusCells.length = 0;
-  if (levelNum === 2) {
-    const fungusCount = 6;
+  const fungusCount = (typeof level.fungusCount !== 'undefined') ? level.fungusCount : 6;
+  if (fungusCount > 0) {
     for (let i = 0; i < fungusCount; i++) fungusCells.push(createFungus());
   }
 
@@ -325,10 +351,17 @@ function initLevel(levelNum) {
 
   // Reset game state
   levelTimer = 0;
-  gameState = 'playing';
+  // Reset health to 4 hearts at the start of each level
+  health = 4;
+  // For level 1, level 2 and level 3 show a start prompt and wait for the player to press Space to begin
+  if (levelNum === 1 || levelNum === 2 || levelNum === 3) {
+    gameState = 'levelStart';
+  } else {
+    gameState = 'playing';
+  }
 }
 
-// Start first level
+// Start first level (begin at currentLevel)
 initLevel(currentLevel);
 
 // Input handling
@@ -340,12 +373,20 @@ window.addEventListener('keydown', (e) => {
     extendStylet();
   }
 
-  // Full restart: pressing 'r' reloads the page to completely reset runtime state
-  if (e.key.toLowerCase() === 'r') {
-    // Prevent default (in case bound to other browser shortcuts) and perform a hard reload
+  // Start level when in levelStart state (Spacebar)
+  if (e.key === ' ' && gameState === 'levelStart') {
     e.preventDefault();
-    // Use location.reload to recreate the page and clear all memory/state (same as browser refresh)
-    window.location.reload();
+    gameState = 'playing';
+  }
+
+  // Restart current level: pressing 'r' will reinitialize the current level
+  if (e.key.toLowerCase() === 'r') {
+    e.preventDefault();
+    // Reset health and reinitialize the current level cleanly
+    health = 4;
+    // Reset running score when restarting the level
+    score = 0;
+    initLevel(currentLevel);
   }
 
   // Next level
@@ -356,7 +397,8 @@ window.addEventListener('keydown', (e) => {
     } else {
       // Beat all levels, restart
       currentLevel = 1;
-      health = 3;
+      health = 4;
+      score = 0;
       initLevel(currentLevel);
       initLevel(currentLevel);
     }
@@ -563,7 +605,8 @@ function drawTardigrade() {
   // how far the claw reaches from shoulder; shorten back leg pair by 50%
   const isBackPair = (pairIndex === backLegIndex);
   // Shorten legs by 25% overall; back pair remain proportionally shorter
-  const reach = bodyLength * 0.18 * (isBackPair ? 0.5 : 1) * 0.75;
+  // Shorten legs by 50%
+  const reach = bodyLength * 0.18 * (isBackPair ? 0.5 : 1) * 0.75 * 0.5;
       // end point moves from forward (negative x) to backward (positive x)
       const endX = (bodyLength * 0.08) + stroke * reach;
       const endY = side * (bodyHeight * 0.28 + Math.abs(stroke) * 2);
@@ -839,7 +882,20 @@ function drawNematode(n) {
 
   // Body - segmented worm
   const segments = 8;
-  ctx.strokeStyle = n.huntingPlayer ? '#C44536' : '#8B5A3C';
+  // Create a horizontal gradient so the body reads as brown with a light-yellow rim
+  const bodyGrad = ctx.createLinearGradient(-n.width / 2, 0, n.width / 2, 0);
+  if (n.huntingPlayer) {
+    // hunting: slightly reddish-brown core with warm yellow rim
+    bodyGrad.addColorStop(0, 'rgba(230,200,120,0.95)'); // light-yellow rim
+    bodyGrad.addColorStop(0.5, 'rgba(160,80,60,0.95)'); // core brown
+    bodyGrad.addColorStop(1, 'rgba(200,120,90,0.95)');
+  } else {
+    // normal: yellow rim to brown core
+    bodyGrad.addColorStop(0, 'rgba(240,220,140,0.9)'); // light-yellow rim
+    bodyGrad.addColorStop(0.5, 'rgba(120,70,40,0.95)');   // core brown
+    bodyGrad.addColorStop(1, 'rgba(100,60,35,0.95)');
+  }
+  ctx.strokeStyle = bodyGrad;
   ctx.lineWidth = n.height;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -854,8 +910,16 @@ function drawNematode(n) {
   }
   ctx.stroke();
 
-  // Mouth/head
-  ctx.fillStyle = n.huntingPlayer ? '#D55548' : '#A0654E';
+  // Mouth/head with rim shading
+  const headGrad = ctx.createRadialGradient(n.width / 2 - 2, 0, 1, n.width / 2, 0, n.height);
+  if (n.huntingPlayer) {
+    headGrad.addColorStop(0, 'rgba(255,180,150,0.95)');
+    headGrad.addColorStop(1, 'rgba(180,70,60,0.95)');
+  } else {
+    headGrad.addColorStop(0, 'rgba(255,240,180,0.9)');
+    headGrad.addColorStop(1, 'rgba(160,100,70,0.95)');
+  }
+  ctx.fillStyle = headGrad;
   ctx.beginPath();
   ctx.arc(n.width / 2, 0, n.height / 2 + 2, 0, Math.PI * 2);
   ctx.fill();
@@ -907,6 +971,10 @@ function drawUI() {
   ctx.textAlign = 'left';
   ctx.fillText('❤'.repeat(health), 10, 30);
 
+  // Running score is shown in the DOM under the title; mirror the value there
+  const scoreEl = document.getElementById('score');
+  if (scoreEl) scoreEl.textContent = `Score: ${score}`;
+
   // (hydration UI removed)
 
   // Level progress
@@ -915,9 +983,12 @@ function drawUI() {
   ctx.textAlign = 'right';
   ctx.fillText(`Level ${currentLevel}: ${level.name}`, canvas.width - 10, 30);
   ctx.font = '14px Arial';
-  ctx.fillText(`Remaining filaments: ${cyanobacteria.length}`, canvas.width - 10, 50);
-  // Also show remaining fungus count for all levels
-  ctx.fillText(`Remaining fungus: ${fungusCells.length}`, canvas.width - 10, 70);
+  // Show remaining cyanobacteria filaments and, for level 2, remaining fungus
+  if (currentLevel === 2) {
+    ctx.fillText(`Remaining filaments: ${cyanobacteria.length}  |  Fungus: ${fungusCells.length}`, canvas.width - 10, 50);
+  } else {
+    ctx.fillText(`Remaining filaments: ${cyanobacteria.length}`, canvas.width - 10, 50);
+  }
 
   // Game over or level complete
   if (gameState === 'gameOver') {
@@ -946,15 +1017,86 @@ function drawUI() {
 
   ctx.fillStyle = '#FFF';
   ctx.font = '24px Arial';
-  ctx.fillText(`Filaments remaining: ${cyanobacteria.length}`, canvas.width / 2, canvas.height / 2 + 20);
-  // show fungus remaining in level complete overlay as well
-  ctx.fillText(`Fungus remaining: ${fungusCells.length}`, canvas.width / 2, canvas.height / 2 + 50);
-
+  // When level 2 completes, also report remaining fungus so the player sees both counts
+  if (currentLevel === 2) {
+    ctx.fillText(`Filaments remaining: ${cyanobacteria.length}  |  Fungus remaining: ${fungusCells.length}`, canvas.width / 2, canvas.height / 2 + 20);
+  } else {
+    ctx.fillText(`Filaments remaining: ${cyanobacteria.length}`, canvas.width / 2, canvas.height / 2 + 20);
+  }
     if (currentLevel < Object.keys(LEVELS).length) {
       ctx.fillText('Press ENTER for Next Level', canvas.width / 2, canvas.height / 2 + 60);
     } else {
   ctx.fillText('YOU WIN! Restart: R', canvas.width / 2, canvas.height / 2 + 60);
     }
+  }
+
+  // Level start prompt box (instructions before the level begins)
+  if (gameState === 'levelStart') {
+    const boxW = Math.min(720, canvas.width - 80);
+    const boxH = 160;
+    const boxX = (canvas.width - boxW) / 2;
+    const boxY = (canvas.height - boxH) / 2;
+    const radius = 12;
+
+    // subtle shadow behind the box
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.fillRect(boxX + 6, boxY + 8, boxW, boxH);
+
+    // rounded box background
+    ctx.beginPath();
+    ctx.moveTo(boxX + radius, boxY);
+    ctx.lineTo(boxX + boxW - radius, boxY);
+    ctx.quadraticCurveTo(boxX + boxW, boxY, boxX + boxW, boxY + radius);
+    ctx.lineTo(boxX + boxW, boxY + boxH - radius);
+    ctx.quadraticCurveTo(boxX + boxW, boxY + boxH, boxX + boxW - radius, boxY + boxH);
+    ctx.lineTo(boxX + radius, boxY + boxH);
+    ctx.quadraticCurveTo(boxX, boxY + boxH, boxX, boxY + boxH - radius);
+    ctx.lineTo(boxX, boxY + radius);
+    ctx.quadraticCurveTo(boxX, boxY, boxX + radius, boxY);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(18, 24, 30, 0.92)';
+    ctx.fill();
+
+    // box border
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Title
+    ctx.fillStyle = '#FFF';
+    ctx.font = '20px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('Level Start - ' + level.name, boxX + boxW / 2, boxY + 32);
+
+    // Instruction text per level
+    ctx.font = '14px Arial';
+    if (currentLevel === 1) {
+      const msg = 'Eat all the Cyanobacteria to grow!';
+      ctx.fillText(msg, boxX + boxW / 2, boxY + 66);
+    } else if (currentLevel === 2) {
+      const line1 = 'Eat all the Cyanobacteria and Fungus.';
+      const line2 = 'Beware: eating Cyanobacteria slows you down, while eating Fungus speeds you up!';
+      ctx.fillText(line1, boxX + boxW / 2, boxY + 60);
+      // smaller secondary line
+      ctx.font = '13px Arial';
+      ctx.fillStyle = '#E6E6E6';
+      ctx.fillText(line2, boxX + boxW / 2, boxY + 84);
+      ctx.fillStyle = '#FFF';
+    }
+    else if (currentLevel === 3) {
+      const line1 = 'Eat all the Cyanobacteria and Fungus.';
+      const line2 = 'Beware the Nematodes!';
+      ctx.fillText(line1, boxX + boxW / 2, boxY + 60);
+      ctx.font = '13px Arial';
+      ctx.fillStyle = '#E6E6E6';
+      ctx.fillText(line2, boxX + boxW / 2, boxY + 84);
+      ctx.fillStyle = '#FFF';
+    }
+
+    // Start hint
+    ctx.font = '14px Arial';
+    ctx.fillStyle = '#BFDFFF';
+    ctx.fillText('Press SPACE to start', boxX + boxW / 2, boxY + boxH - 28);
   }
 }
 
@@ -1132,7 +1274,7 @@ function update() {
           stylet.maxLength = stylet.maxLength * 1.005;
           stylet.length = Math.min(stylet.length * 1.005, stylet.maxLength);
           // Grow the tardigrade by 2% when it eats fungus, preserving center
-          const FUNGUS_GROWTH = 1.02;
+          const FUNGUS_GROWTH = 1.005;
           if (typeof centerX !== 'undefined' && typeof centerY !== 'undefined') {
             const oldCenterX = centerX;
             const oldCenterY = centerY;
@@ -1145,8 +1287,15 @@ function update() {
             player.x = Math.max(0, Math.min(canvas.width - player.width, player.x));
             player.y = Math.max(0, Math.min(canvas.height - player.height, player.y));
           }
-          // remove fungus if it's very small
-          if (f.r < 6) fungusCells.splice(fi, 1);
+          // Slow the tardigrade by 5% when it eats fungus (small penalty)
+          player.speed = (player.speed || 1) * 0.95;
+          // Prevent speed from becoming impractically small
+          player.speed = Math.max(0.3, player.speed);
+          // remove fungus if it's very small and award a point
+          if (f.r < 6) {
+            fungusCells.splice(fi, 1);
+            score += 1; // 1 point per fungus eaten
+          }
           break;
         }
       }
@@ -1174,8 +1323,8 @@ function update() {
             // Eat 1 segment for predictable scoring (value = 1 point per segment)
             c.segments.splice(j, 1);
 
-            // Grow the tardigrade by 2% per segment eaten while keeping its center fixed
-            const GROWTH_FACTOR = 1.02;
+            // Grow the tardigrade by 2.5% per cyanobacteria segment eaten
+            const GROWTH_FACTOR = 1.025;
             // centerX/centerY are defined above in this block as the player's center
             if (typeof centerX !== 'undefined' && typeof centerY !== 'undefined') {
               const oldCenterX = centerX;
@@ -1203,7 +1352,15 @@ function update() {
               seg.offset = idx * (seg.radius * 2 - 1);
             });
 
-            // No score: eating simply removes the segment and contributes to filament depletion
+            // Speed up slightly when eating cyanobacteria: +2.5% per segment (only on level 2)
+            if (currentLevel === 2) {
+              player.speed = (player.speed || 1) * 1.025;
+              // Cap maximum speed to avoid runaway (sensible upper bound)
+              player.speed = Math.min(3.0, player.speed);
+            }
+
+            // Award 1 point per cyanobacteria segment eaten
+            score += 1;
             stylet.active = false;
 
             // If all segments eaten, remove filament (do NOT respawn)
@@ -1328,11 +1485,17 @@ function update() {
     const dy = playerCenterY - n.y;
     const distToPlayer = Math.sqrt(dx * dx + dy * dy);
 
-    // Hunt player if close (acceleration reduced by 50%)
-    if (distToPlayer < 150) {
+    // Decrement cooldown if active
+    if (n.cooldownTimer > 0) n.cooldownTimer--;
+
+    // Hunt player if close and not on cooldown
+    // Scale hunt radius with tardigrade size: 1% radius increase per 1% increase in player size
+    const sizeRatio = (player.width || DEFAULT_PLAYER_WIDTH) / DEFAULT_PLAYER_WIDTH;
+    const effectiveHuntRadius = NEMATODE_HUNT_RADIUS * sizeRatio;
+    if (n.cooldownTimer <= 0 && distToPlayer < effectiveHuntRadius) {
       n.huntingPlayer = true;
-      n.vx += (dx / distToPlayer) * 0.05;
-      n.vy += (dy / distToPlayer) * 0.05;
+      n.vx += (dx / distToPlayer) * NEMATODE_ACCEL;
+      n.vy += (dy / distToPlayer) * NEMATODE_ACCEL;
     } else {
       n.huntingPlayer = false;
     }
@@ -1340,6 +1503,15 @@ function update() {
     // Apply velocity
     n.x += n.vx;
     n.y += n.vy;
+
+    // Clamp nematode speed to a fraction of their base speed
+    const nemSpd = Math.hypot(n.vx, n.vy) || 0;
+    const nemMax = (n.speed || 1) * NEMATODE_MAX_SPEED_FACTOR;
+    if (nemSpd > nemMax) {
+      const scale = nemMax / nemSpd;
+      n.vx *= scale;
+      n.vy *= scale;
+    }
 
     // Update angle to face movement direction
     n.angle = Math.atan2(n.vy, n.vx);
@@ -1358,6 +1530,8 @@ function update() {
       { x: n.x - n.width / 2, y: n.y - n.height / 2, width: n.width, height: n.height }
     )) {
       takeDamage();
+      // put this nematode on cooldown so it's non-aggressive for a while
+      n.cooldownTimer = NEMATODE_HIT_COOLDOWN_FRAMES;
     }
 
     // Simple obstacle avoidance for nematodes
@@ -1596,10 +1770,17 @@ function draw() {
     const pulse = Math.sin(Date.now() * 0.004 + f.pulsePhase) * 0.1 + 1;
     const r = f.r * pulse;
     const grad = ctx.createRadialGradient(f.x - r * 0.25, f.y - r * 0.2, 0, f.x, f.y, r);
-    // Mustard center -> darker outer ring
-    grad.addColorStop(0, 'rgba(245,220,105,0.95)'); // bright mustard
-    grad.addColorStop(0.6, 'rgba(200,150,40,0.85)'); // mid mustard
-    grad.addColorStop(1, 'rgba(110,70,20,0.8)'); // dark outer ring
+    if (currentLevel === 3) {
+      // Level 3: gray center with tan outer ring
+      grad.addColorStop(0, 'rgba(200,200,200,0.95)'); // gray center
+      grad.addColorStop(0.6, 'rgba(185,160,120,0.9)'); // tan mid ring
+      grad.addColorStop(1, 'rgba(160,130,95,0.85)'); // tan outer ring
+    } else {
+      // Mustard center -> darker outer ring (default)
+      grad.addColorStop(0, 'rgba(245,220,105,0.95)'); // bright mustard
+      grad.addColorStop(0.6, 'rgba(200,150,40,0.85)'); // mid mustard
+      grad.addColorStop(1, 'rgba(110,70,20,0.8)'); // dark outer ring
+    }
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(f.x, f.y, r, 0, Math.PI * 2);
