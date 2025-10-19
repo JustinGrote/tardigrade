@@ -11,7 +11,7 @@ canvas.height = 600;
 let keys = {};
 let gameState = 'playing'; // 'playing', 'gameOver', 'levelComplete', 'paused'
 // Start at level 1 by default
-let currentLevel = 3;
+let currentLevel = 1;
 let levelTimer = 0;
 let health = 4;
 // Running score across the play session (persists across levels unless player restarts the level)
@@ -67,10 +67,11 @@ const LEVELS = {
     name: 'Soil Microworld (III)',
     background: '#E6D5CC',
     cyanobacteriaCount: 10,
-    hazards: ['nematodes', 'uvLight'],
+    hazards: ['nematodes', 'uvLight', 'rotifers'],
     targetScore: 150,
     nematodeCount: 3,
     uvLightCount: 2,
+    rotiferCount: 2,
     description: 'Copy of Level 4 with identical challenge.'
   }
 };
@@ -143,6 +144,7 @@ const cyanobacteria = [];
 
 // Hazards
 const nematodes = []; // Predators
+const rotifers = []; // New rotifer predators
 const uvLightZones = []; // UV radiation zones
 // hydration mechanic removed
 // Background particles (static per level to avoid flicker)
@@ -204,6 +206,8 @@ function createNematode() {
     , fleeTimer: 0
     , fleeDirX: 0
     , fleeDirY: 0
+    , dead: false
+    , huntedByPlayer: false
   };
 }
 
@@ -226,6 +230,52 @@ function createUVZone() {
     intensity: 0.3 + Math.random() * 0.3,
     pulsePhase: Math.random() * Math.PI * 2
   };
+}
+
+// Create a rotifer predator (three-part: head, trunk, foot)
+function createRotifer() {
+  return {
+    x: Math.random() * canvas.width,
+    y: Math.random() * canvas.height,
+    vx: (Math.random() - 0.5) * 0.6,
+    vy: (Math.random() - 0.5) * 0.6,
+    angle: 0,
+    size: 18 + Math.random() * 10,
+    hunting: false,
+    cooldown: 0,
+    wiggle: Math.random() * Math.PI * 2
+  };
+}
+
+function drawRotifer(r) {
+  ctx.save();
+  ctx.translate(r.x, r.y);
+  ctx.rotate(r.angle || 0);
+  const s = r.size;
+  // colors: brownish
+  const bodyGrad = ctx.createLinearGradient(-s, -s/2, s, s/2);
+  bodyGrad.addColorStop(0, 'rgba(120,80,50,0.95)');
+  bodyGrad.addColorStop(1, 'rgba(90,60,35,0.95)');
+
+  // Head (rounded)
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  ctx.ellipse(-s*0.3, 0, s*0.35, s*0.3, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // Trunk (elongated)
+  ctx.beginPath();
+  ctx.ellipse(s*0.15, 0, s*0.5, s*0.35, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // Foot (tail-like) as a small tapered shape
+  ctx.beginPath();
+  ctx.moveTo(s*0.6, 0);
+  ctx.quadraticCurveTo(s*0.9, s*0.25, s*1.2, 0);
+  ctx.quadraticCurveTo(s*0.9, -s*0.25, s*0.6, 0);
+  ctx.fill();
+
+  ctx.restore();
 }
 
 // (hydration pickups removed)
@@ -370,6 +420,10 @@ function initLevel(levelNum) {
     for (let i = 0; i < level.uvLightCount; i++) {
       uvLightZones.push(createUVZone());
     }
+  }
+
+  if (level.hazards.includes('rotifers') && level.rotiferCount) {
+    for (let i = 0; i < level.rotiferCount; i++) rotifers.push(createRotifer());
   }
 
   // (hydration pickups removed)
@@ -572,6 +626,17 @@ function extendStylet() {
 
 // Draw tardigrade
 function drawTardigrade() {
+  // Hunt-mode threshold: used for visuals
+  const HUNT_THRESHOLD_MET = (function() {
+    // if any nematode exists, use 2x the average nematode width; otherwise default to 120
+    if (nematodes.length > 0) {
+      const avg = nematodes.reduce((s, n) => s + (n.width || 60), 0) / nematodes.length;
+      return avg * 2;
+    }
+    return 120;
+  })();
+  const isHuntMode = (currentLevel === 4 && player.width >= HUNT_THRESHOLD_MET);
+
   ctx.save();
   // Translate to player center and rotate to facingAngle so the tardigrade faces last movement
   ctx.translate(player.x + player.width / 2, player.y + player.height / 2);
@@ -583,6 +648,22 @@ function drawTardigrade() {
   // Animation phase for subtle movement
   const time = Date.now() * 0.001;
   const breathe = Math.sin(time * 2) * 0.03 + 1;
+
+  // Draw a subtle aura if hunt mode is active
+  if (isHuntMode) {
+    ctx.save();
+    ctx.translate(0, 0);
+    const auraRadius = Math.max(bodyLength, bodyHeight) * 0.9;
+    const g = ctx.createRadialGradient(0, 0, auraRadius * 0.2, 0, 0, auraRadius);
+    g.addColorStop(0, 'rgba(255, 215, 80, 0.18)');
+    g.addColorStop(0.6, 'rgba(255, 200, 60, 0.08)');
+    g.addColorStop(1, 'rgba(255, 160, 20, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, auraRadius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 
   // Swimming wave and tilt (snake-like traveling wave along body)
   const waveAmplitude = 1.5; // half of previous amplitude
@@ -1073,6 +1154,22 @@ function drawNematode(n) {
   });
 
   ctx.restore();
+
+  // If this nematode is vulnerable to being hunted, draw a pulsing reticle around it
+  const isVulnerable = (currentLevel === 4 && player.width >= ((n.width || 60) * 2));
+  if (isVulnerable) {
+    const time = Date.now() * 0.001;
+    const pulse = (Math.sin(time * 3) * 0.5 + 0.5) * 0.6 + 0.2; // 0.2..0.8
+    const r = Math.max(n.width, n.height) * 0.9 + 6;
+    ctx.save();
+    ctx.translate(n.x, n.y);
+    ctx.beginPath();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = `rgba(255,220,80,${pulse})`;
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
 // Draw UV light zone
@@ -1104,6 +1201,18 @@ function drawUVZone(zone) {
 // Draw UI elements
 function drawUI() {
   const level = LEVELS[currentLevel];
+
+  // Hunt toast state (one-time notification when player becomes big enough)
+  if (typeof window.huntToastShown === 'undefined') window.huntToastShown = false;
+  // Compute threshold similar to drawTardigrade
+  const HUNT_THRESHOLD_MET_UI = (function() {
+    if (nematodes.length > 0) {
+      const avg = nematodes.reduce((s, n) => s + (n.width || 60), 0) / nematodes.length;
+      return avg * 2;
+    }
+    return 120;
+  })();
+  const isHuntModeUI = (currentLevel === 4 && player.width >= HUNT_THRESHOLD_MET_UI);
 
   // Health
   ctx.fillStyle = '#E74C3C';
@@ -1250,6 +1359,48 @@ function drawUI() {
     ctx.fillStyle = '#BFDFFF';
     ctx.fillText('Press SPACE to start', boxX + boxW / 2, boxY + boxH - 28);
   }
+
+  // Hunt mode HUD badge
+  if (isHuntModeUI) {
+    // small badge top-left under health
+    ctx.save();
+    ctx.font = 'bold 14px Arial';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255, 200, 60, 0.95)';
+    ctx.fillText('HUNT MODE', 10, 54);
+    ctx.restore();
+
+    // show a one-time toast to indicate the mechanic the first time
+    if (!window.huntToastShown) {
+      window.huntToastShown = true;
+      // small translucent toast at center-top
+      const toastW = 360;
+      const toastH = 36;
+      const tx = (canvas.width - toastW) / 2;
+      const ty = 70;
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      roundRect(ctx, tx, ty, toastW, toastH, 6, true, false);
+      ctx.fillStyle = '#FFD88A';
+      ctx.font = '16px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('You are big enough to hunt nematodes!', canvas.width / 2, ty + toastH / 2 + 6);
+    }
+  }
+}
+
+// small helper: rounded rect
+function roundRect(ctx, x, y, w, h, r, fill, stroke) {
+  if (typeof stroke === 'undefined') stroke = true;
+  if (typeof r === 'undefined') r = 5;
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  if (fill) ctx.fill();
+  if (stroke) ctx.stroke();
 }
 
 // Check collision
@@ -1561,6 +1712,25 @@ function update() {
         if (hitSegment) break;
       }
 
+      // Allow stylet to hit nematodes on Level 4 when player is at least 200% of nematode width
+      if (currentLevel === 4) {
+        for (let ni = nematodes.length - 1; ni >= 0; ni--) {
+          const n = nematodes[ni];
+          const ndx = styletTipX - n.x;
+          const ndy = styletTipY - n.y;
+          const ndist = Math.hypot(ndx, ndy);
+          const nemRadius = Math.max(n.width || 1, n.height || 1) / 2;
+          if (ndist < nemRadius + 4) {
+            if (player.width >= ((n.width || 1) * 2)) {
+              // mark nematode as hunted; actual removal and reward happen once after the update loop
+              n.huntedByPlayer = true;
+              stylet.active = false;
+              break;
+            }
+          }
+        }
+      }
+
       // Retract stylet if it reaches max length
       if (stylet.length >= stylet.maxLength) {
         stylet.active = false;
@@ -1664,7 +1834,11 @@ function update() {
   });
 
   // Update nematodes
-  nematodes.forEach(n => {
+  // Collect indices of nematodes that should be removed (hunted) to avoid mutating during iteration
+  const nematodesToRemove = [];
+  nematodes.forEach((n, nIndex) => {
+    // If this nematode was already hunted this frame, skip processing to avoid it getting stuck
+    if (n.huntedByPlayer) return;
     const playerCenterX = player.x + player.width / 2;
     const playerCenterY = player.y + player.height / 2;
     const dx = playerCenterX - n.x;
@@ -1775,25 +1949,33 @@ function update() {
       { x: player.x, y: player.y, width: player.width, height: player.height },
       { x: n.x - n.width / 2, y: n.y - n.height / 2, width: n.width, height: n.height }
     )) {
-      // Only damage the tardigrade if this nematode's cooldown has expired
-      if (!n.cooldownTimer || n.cooldownTimer <= 0) {
-        takeDamage();
-        // put this nematode on cooldown so it cannot damage again for NEMATODE_HIT_COOLDOWN_FRAMES
-        n.cooldownTimer = NEMATODE_HIT_COOLDOWN_FRAMES;
-        // stop hunting immediately and clear hunt tracking so it can't resume until cooldown ends
-        n.huntingPlayer = false;
-        n.huntTimer = 0;
-        delete n.huntStartX;
-        delete n.huntStartY;
-        // set flee behavior: swim opposite the player for a short window
-        const px = player.x + player.width / 2;
-        const py = player.y + player.height / 2;
-        const dx = n.x - px;
-        const dy = n.y - py;
-        const d = Math.hypot(dx, dy) || 1;
-        n.fleeDirX = dx / d;
-        n.fleeDirY = dy / d;
-        n.fleeTimer = NEMATODE_FLEE_FRAMES;
+      // If on Level 4 and player is big enough, the tardigrade hunts the nematode on contact
+      if (currentLevel === 4 && player.width >= ((n.width || 1) * 2)) {
+        // mark for removal by cleanup after update loop and zero velocity so it doesn't get stuck
+        n.huntedByPlayer = true;
+        n.vx = 0;
+        n.vy = 0;
+      } else {
+        // Only damage the tardigrade if this nematode's cooldown has expired
+        if (!n.cooldownTimer || n.cooldownTimer <= 0) {
+          takeDamage();
+          // put this nematode on cooldown so it cannot damage again for NEMATODE_HIT_COOLDOWN_FRAMES
+          n.cooldownTimer = NEMATODE_HIT_COOLDOWN_FRAMES;
+          // stop hunting immediately and clear hunt tracking so it can't resume until cooldown ends
+          n.huntingPlayer = false;
+          n.huntTimer = 0;
+          delete n.huntStartX;
+          delete n.huntStartY;
+          // set flee behavior: swim opposite the player for a short window
+          const px = player.x + player.width / 2;
+          const py = player.y + player.height / 2;
+          const dx = n.x - px;
+          const dy = n.y - py;
+          const d = Math.hypot(dx, dy) || 1;
+          n.fleeDirX = dx / d;
+          n.fleeDirY = dy / d;
+          n.fleeTimer = NEMATODE_FLEE_FRAMES;
+        }
       }
     }
 
@@ -1810,6 +1992,80 @@ function update() {
     });
 
     // Nematodes are no longer affected by fungus (intentional: predators should ignore fungus)
+  });
+
+    // Cleanup: remove nematodes flagged as hunted by the player and apply one reward/growth each
+    for (let ri = nematodes.length - 1; ri >= 0; ri--) {
+      const nn = nematodes[ri];
+      if (nn && nn.huntedByPlayer) {
+        // Apply reward and growth
+        score += 5;
+        const oldCX = player.x + player.width / 2;
+        const oldCY = player.y + player.height / 2;
+        player.width *= 1.03;
+        player.height *= 1.03;
+        player.x = oldCX - player.width / 2;
+        player.y = oldCY - player.height / 2;
+        player.x = Math.max(0, Math.min(canvas.width - player.width, player.x));
+        player.y = Math.max(0, Math.min(canvas.height - player.height, player.y));
+        // remove nematode
+        nematodes.splice(ri, 1);
+      }
+    }
+
+  // Update rotifers (simple hunter)
+  rotifers.forEach(r => {
+    const playerCenterX = player.x + player.width / 2;
+    const playerCenterY = player.y + player.height / 2;
+    const dx = playerCenterX - r.x;
+    const dy = playerCenterY - r.y;
+    const dist = Math.hypot(dx, dy) || 1;
+
+    // cooldown decrement
+    if (r.cooldown > 0) r.cooldown--;
+
+    // simple hunt if within radius
+    const huntRadius = 220;
+    if (dist < huntRadius && r.cooldown <= 0) {
+      // accelerate toward player gently
+      r.vx += (dx / dist) * 0.02;
+      r.vy += (dy / dist) * 0.02;
+      r.hunting = true;
+    } else {
+      // gentle wandering
+      r.vx += (Math.random() - 0.5) * 0.004;
+      r.vy += (Math.random() - 0.5) * 0.004;
+      r.hunting = false;
+    }
+
+    // clamp speed
+    const sp = Math.hypot(r.vx, r.vy) || 0;
+    const maxSp = 1.2;
+    if (sp > maxSp) {
+      const sc = maxSp / sp;
+      r.vx *= sc;
+      r.vy *= sc;
+    }
+
+    r.x += r.vx;
+    r.y += r.vy;
+
+    // bounce and keep in bounds
+    if (r.x < 0) r.x = 0, r.vx *= -0.6;
+    if (r.x > canvas.width) r.x = canvas.width, r.vx *= -0.6;
+    if (r.y < 0) r.y = 0, r.vy *= -0.6;
+    if (r.y > canvas.height) r.y = canvas.height, r.vy *= -0.6;
+
+    // angle for rendering
+    r.angle = Math.atan2(r.vy, r.vx);
+
+    // collision with player
+    if (checkCollision({ x: player.x, y: player.y, width: player.width, height: player.height }, { x: r.x - r.size/2, y: r.y - r.size/2, width: r.size, height: r.size })) {
+      if (r.cooldown <= 0) {
+        takeDamage();
+        r.cooldown = 60 * 3; // 3s cooldown
+      }
+    }
   });
 
   // Update UV zones - check if player is in danger zone
@@ -2096,8 +2352,11 @@ function draw() {
   // Draw cyanobacteria
   cyanobacteria.forEach(drawCyanobacterium);
 
-  // Draw nematodes
-  nematodes.forEach(drawNematode);
+  // Draw nematodes (skip those flagged as hunted so they don't visually stick under the player)
+  nematodes.filter(n => !n.huntedByPlayer).forEach(drawNematode);
+
+  // Draw rotifers
+  rotifers.forEach(drawRotifer);
 
   // Draw player (with invulnerability flash)
   if (!player.invulnerable || player.invulnerableTimer % 10 > 5) {
