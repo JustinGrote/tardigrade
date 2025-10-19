@@ -36,6 +36,99 @@ body {
   align-items: center;
 }
 
+/* Level selector sidebar */
+#level-selector {
+  width: 220px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(245, 245, 250, 0.98));
+  border-radius: 12px;
+  padding: 14px;
+  margin-right: 16px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.15);
+  color: #2c3e50;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: stretch;
+}
+
+#level-selector h2 {
+  font-size: 1.15rem;
+  margin-bottom: 6px;
+  text-align: left;
+}
+
+#levelsList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 520px;
+  overflow-y: auto;
+}
+
+.level-button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(44, 62, 80, 0.06);
+  background: rgba(255, 255, 255, 0.8);
+  cursor: pointer;
+}
+
+.level-button.locked {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.level-button .name {
+  font-weight: 600;
+  color: #2c3e50;
+}
+
+.level-button .meta {
+  font-size: 0.85rem;
+  color: #6c7a89
+}
+
+.level-button.active {
+  outline: 2px solid rgba(102, 126, 234, 0.2);
+  background: linear-gradient(90deg, rgba(230, 240, 255, 0.9), rgba(245, 250, 255, 0.95));
+}
+
+.play-btn {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: none;
+  background: #667eea;
+  color: #fff;
+  cursor: pointer
+}
+
+.play-btn:disabled {
+  background: #cbd5f5;
+  cursor: not-allowed
+}
+
+.selector-footer {
+  margin-top: 10px;
+  display: flex;
+  justify-content: center
+}
+
+.selector-footer button {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: none;
+  background: #e0e6ef;
+  cursor: pointer
+}
+
+/* Layout tweak so #app contains sidebar + game container */
+#app {
+  flex-direction: row;
+  gap: 8px
+}
 #ui {
   width: 100%;
   margin-bottom: 15px;

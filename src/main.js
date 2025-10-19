@@ -10,6 +10,7 @@ canvas.height = 600;
 // score removed — level progression is now solely determined by cyanobacteria depletion
 let keys = {};
 let gameState = 'playing'; // 'playing', 'gameOver', 'levelComplete', 'paused'
+// Start at level 1 by default
 let currentLevel = 3;
 let levelTimer = 0;
 let health = 4;
@@ -51,15 +52,26 @@ const LEVELS = {
   }
   ,
   4: {
-    // Level 4 is a copy of level 3 (Soil Microworld)
-    name: 'Soil Microworld (II)',
+    // Level 4: copy of Level 3 (Deep Sea variant)
+    name: 'Deep Sea (II)',
+    background: '#1CA9C9',
+    cyanobacteriaCount: 8,
+    hazards: ['nematodes'],
+    targetScore: 100,
+    nematodeCount: 2,
+    description: 'Deep Sea duplicate with the same challenge as Level 3.'
+  }
+  ,
+  5: {
+    // Level 5: duplicate of Level 4
+    name: 'Soil Microworld (III)',
     background: '#E6D5CC',
     cyanobacteriaCount: 10,
     hazards: ['nematodes', 'uvLight'],
     targetScore: 150,
     nematodeCount: 3,
     uvLightCount: 2,
-    description: 'Duplicate of Soil Microworld; additional challenge.'
+    description: 'Copy of Level 4 with identical challenge.'
   }
 };
 
@@ -70,10 +82,15 @@ const CYANO_MAX_SPEED = 0.75 * 0.5; // 0.375
 const NEMATODE_HUNT_RADIUS = Math.round(75 * 1.25); // ~94
 // Nematode cooldown after hitting player (frames; 60fps => 5s = 300 frames)
 const NEMATODE_HIT_COOLDOWN_FRAMES = 60 * 5;
+// After hitting the tardigrade, nematodes will swim away for this many frames (4s)
+const NEMATODE_FLEE_FRAMES = 60 * 4;
 // Nematode hunt acceleration (reduced magnitude for gentler pursuit)
 const NEMATODE_ACCEL = 0.025;
 // Cap nematode maximum speed as a factor of their base 'speed'
 const NEMATODE_MAX_SPEED_FACTOR = 0.75;
+
+// If a nematode gives up after traveling too far while hunting, pause hunting for this many frames
+const NEMATODE_GIVEUP_COOLDOWN_FRAMES = 60 * 2; // 2 seconds
 
 // Default player (tardigrade) size — used to reset size each level
 // Elongated by 24% as requested
@@ -184,6 +201,9 @@ function createNematode() {
     wigglePhase: Math.random() * Math.PI * 2,
     huntingPlayer: false
     , cooldownTimer: 0
+    , fleeTimer: 0
+    , fleeDirX: 0
+    , fleeDirY: 0
   };
 }
 
@@ -230,36 +250,54 @@ function initLevel(levelNum) {
   backgroundParticles.length = 0;
   // Add drifting plant debris common to all levels for visual life
   for (let i = 0; i < 30; i++) {
-    // leaf fragments and small twigs
-    const isLeaf = Math.random() > 0.4;
-    if (isLeaf) {
+    // On levels 3 and 4 use diatom particles (reddish / mustard hues). Otherwise use leaf/twig debris.
+    if (levelNum === 3 || levelNum === 4) {
+      // small elongated diatom-like particles
+      const hue = (Math.random() < 0.5) ? (6 + Math.random() * 20) : (45 + Math.random() * 18); // reddish (6-26) or mustard (45-63)
       backgroundParticles.push({
-        type: 'debrisLeaf',
+        type: 'diatom',
         x: Math.random() * canvas.width,
         y: Math.random() * canvas.height,
-        w: 6 + Math.random() * 12,
-        h: 2 + Math.random() * 4,
-        angle: Math.random() * Math.PI * 2,
-        va: (Math.random() - 0.5) * 0.01,
-        vx: (Math.random() - 0.5) * 0.25,
-        vy: (Math.random() - 0.5) * 0.25,
-        alpha: 0.25 + Math.random() * 0.35,
-        hue: 80 + Math.random() * 80 // range of green-brown hues
-      });
-    } else {
-      backgroundParticles.push({
-        type: 'debrisTwig',
-        x: Math.random() * canvas.width,
-        y: Math.random() * canvas.height,
-        length: 8 + Math.random() * 24,
-        thickness: 0.8 + Math.random() * 1.8,
+        r: 2 + Math.random() * 4,
         angle: Math.random() * Math.PI * 2,
         va: (Math.random() - 0.5) * 0.02,
-        vx: (Math.random() - 0.5) * 0.2,
-        vy: (Math.random() - 0.5) * 0.2,
-        alpha: 0.2 + Math.random() * 0.3,
-        hue: 25 + Math.random() * 30 // brownish hues
+        vx: (Math.random() - 0.5) * 0.12,
+        vy: (Math.random() - 0.5) * 0.12,
+        alpha: 0.25 + Math.random() * 0.45,
+        hue: hue
       });
+    } else {
+      // leaf fragments and small twigs
+      const isLeaf = Math.random() > 0.4;
+      if (isLeaf) {
+        backgroundParticles.push({
+          type: 'debrisLeaf',
+          x: Math.random() * canvas.width,
+          y: Math.random() * canvas.height,
+          w: 6 + Math.random() * 12,
+          h: 2 + Math.random() * 4,
+          angle: Math.random() * Math.PI * 2,
+          va: (Math.random() - 0.5) * 0.01,
+          vx: (Math.random() - 0.5) * 0.25,
+          vy: (Math.random() - 0.5) * 0.25,
+          alpha: 0.25 + Math.random() * 0.35,
+          hue: 80 + Math.random() * 80 // range of green-brown hues
+        });
+      } else {
+        backgroundParticles.push({
+          type: 'debrisTwig',
+          x: Math.random() * canvas.width,
+          y: Math.random() * canvas.height,
+          length: 8 + Math.random() * 24,
+          thickness: 0.8 + Math.random() * 1.8,
+          angle: Math.random() * Math.PI * 2,
+          va: (Math.random() - 0.5) * 0.02,
+          vx: (Math.random() - 0.5) * 0.2,
+          vy: (Math.random() - 0.5) * 0.2,
+          alpha: 0.2 + Math.random() * 0.3,
+          hue: 25 + Math.random() * 30 // brownish hues
+        });
+      }
     }
   }
 
@@ -272,7 +310,10 @@ function initLevel(levelNum) {
     obstacles.push({
       x: Math.random() * (canvas.width - 120) + 60,
       y: Math.random() * (canvas.height - 120) + 60,
-      r: 12 + Math.random() * 28
+      r: 12 + Math.random() * 28,
+      vx: 0,
+      vy: 0,
+      angle: Math.random() * Math.PI * 2
     });
   }
   if (levelNum === 1) {
@@ -353,16 +394,110 @@ function initLevel(levelNum) {
   levelTimer = 0;
   // Reset health to 4 hearts at the start of each level
   health = 4;
-  // For level 1, level 2 and level 3 show a start prompt and wait for the player to press Space to begin
-  if (levelNum === 1 || levelNum === 2 || levelNum === 3) {
-    gameState = 'levelStart';
-  } else {
-    gameState = 'playing';
-  }
+  // Show a start prompt for every level and wait for the player to press Space to begin
+  // This was requested to restore level start prompts; the player can still skip by selecting Play after choosing a level
+  gameState = 'levelStart';
+  // ensure selector UI reflects the newly active level
+  try { renderLevelSelector(); } catch (e) {}
 }
 
 // Start first level (begin at currentLevel)
 initLevel(currentLevel);
+try { renderLevelSelector(); } catch (e) {}
+
+// Level selector and unlock persistence
+const LEVEL_STORAGE_KEY = 'tardigrade_unlocked_levels_v1';
+function loadUnlockedLevels() {
+  try {
+    const raw = localStorage.getItem(LEVEL_STORAGE_KEY);
+    if (!raw) return new Set([1]);
+    const arr = JSON.parse(raw);
+    // ensure values are numbers (in case strings were stored previously)
+    return new Set((arr || []).map(n => Number(n)));
+  } catch (e) {
+    return new Set([1]);
+  }
+}
+
+function saveUnlockedLevels(set) {
+  try {
+    localStorage.setItem(LEVEL_STORAGE_KEY, JSON.stringify(Array.from(set)));
+  } catch (e) {}
+}
+
+let unlockedLevels = loadUnlockedLevels();
+
+// Render level selector into #levelsList
+function renderLevelSelector() {
+  const container = document.getElementById('levelsList');
+  if (!container) return;
+  container.innerHTML = '';
+  const total = Object.keys(LEVELS).length;
+  for (let i = 1; i <= total; i++) {
+    const lvl = LEVELS[i];
+    // wrapper is a div so we can include an inner play button (avoids nested-button issues)
+    const btn = document.createElement('div');
+    btn.className = 'level-button';
+    if (!unlockedLevels.has(i)) btn.classList.add('locked');
+    btn.dataset.level = String(i);
+
+    // bind a numeric index for the closure to avoid any loop capture issues
+    const idx = Number(i);
+
+  const left = document.createElement('div');
+    left.innerHTML = `<div class="name">${i}. ${lvl.name}</div><div class="meta">${lvl.description || ''}</div>`;
+
+    // Right side gets an explicit inner play button (or disabled if locked)
+    const right = document.createElement('div');
+    const playBtn = document.createElement('button');
+    playBtn.className = 'play-btn';
+    playBtn.type = 'button';
+    const isUnlocked = unlockedLevels.has(idx);
+    const playableNow = isUnlocked || (idx === currentLevel);
+    playBtn.textContent = playableNow ? 'Play' : 'Locked';
+    playBtn.disabled = !playableNow;
+
+    // mark active visually on wrapper
+    if (idx === currentLevel) btn.classList.add('active');
+
+    // clicking the wrapper name should also focus the play button
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (playableNow) {
+        playBtn.focus();
+      }
+    });
+
+    playBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      console.debug('Play button clicked', { idx, isUnlocked, currentLevel, unlockedLevels: Array.from(unlockedLevels) });
+      if (!playableNow) return;
+      currentLevel = idx;
+      initLevel(currentLevel);
+      gameState = 'playing';
+      console.debug('Level selector started level', currentLevel);
+      try { renderLevelSelector(); } catch (err) {}
+    });
+
+    right.appendChild(playBtn);
+    btn.appendChild(left);
+    btn.appendChild(right);
+    container.appendChild(btn);
+  }
+}
+
+// Reset unlocks button
+const resetBtn = document.getElementById('resetUnlocks');
+if (resetBtn) {
+  resetBtn.addEventListener('click', () => {
+    unlockedLevels = new Set([1]);
+    saveUnlockedLevels(unlockedLevels);
+    renderLevelSelector();
+  });
+}
+
+renderLevelSelector();
 
 // Input handling
 window.addEventListener('keydown', (e) => {
@@ -392,7 +527,12 @@ window.addEventListener('keydown', (e) => {
   // Next level
   if (e.key === 'Enter' && gameState === 'levelComplete') {
     if (currentLevel < Object.keys(LEVELS).length) {
-      currentLevel++;
+      // Unlock next level and persist
+      const next = currentLevel + 1;
+      unlockedLevels.add(next);
+      saveUnlockedLevels(unlockedLevels);
+      renderLevelSelector();
+      currentLevel = next;
       initLevel(currentLevel);
     } else {
       // Beat all levels, restart
@@ -983,12 +1123,8 @@ function drawUI() {
   ctx.textAlign = 'right';
   ctx.fillText(`Level ${currentLevel}: ${level.name}`, canvas.width - 10, 30);
   ctx.font = '14px Arial';
-  // Show remaining cyanobacteria filaments and, for level 2, remaining fungus
-  if (currentLevel === 2) {
-    ctx.fillText(`Remaining filaments: ${cyanobacteria.length}  |  Fungus: ${fungusCells.length}`, canvas.width - 10, 50);
-  } else {
-    ctx.fillText(`Remaining filaments: ${cyanobacteria.length}`, canvas.width - 10, 50);
-  }
+  // Show remaining cyanobacteria filaments and remaining fungus for all levels
+  ctx.fillText(`Remaining filaments: ${cyanobacteria.length}  |  Fungus: ${fungusCells.length}`, canvas.width - 10, 50);
 
   // Game over or level complete
   if (gameState === 'gameOver') {
@@ -1030,6 +1166,9 @@ function drawUI() {
     }
   }
 
+  // Ensure level selector reflects unlocked levels in case UI is visible
+  try { renderLevelSelector(); } catch (e) {}
+
   // Level start prompt box (instructions before the level begins)
   if (gameState === 'levelStart') {
     const boxW = Math.min(720, canvas.width - 80);
@@ -1068,29 +1207,42 @@ function drawUI() {
     ctx.textAlign = 'center';
     ctx.fillText('Level Start - ' + level.name, boxX + boxW / 2, boxY + 32);
 
-    // Instruction text per level
+    // Instruction text per level (dynamic)
     ctx.font = '14px Arial';
-    if (currentLevel === 1) {
-      const msg = 'Eat all the Cyanobacteria to grow!';
-      ctx.fillText(msg, boxX + boxW / 2, boxY + 66);
-    } else if (currentLevel === 2) {
-      const line1 = 'Eat all the Cyanobacteria and Fungus.';
-      const line2 = 'Beware: eating Cyanobacteria slows you down, while eating Fungus speeds you up!';
-      ctx.fillText(line1, boxX + boxW / 2, boxY + 60);
-      // smaller secondary line
-      ctx.font = '13px Arial';
-      ctx.fillStyle = '#E6E6E6';
-      ctx.fillText(line2, boxX + boxW / 2, boxY + 84);
+    // Special override for Level 3 per request
+    if (currentLevel === 3) {
+      // First, the main instruction line
+      ctx.fillText('Go deep sea diving.', boxX + boxW / 2, boxY + 60);
+      // Second line: emphasis warning (smaller, lighter)
+  ctx.font = '13px Arial';
+  ctx.fillStyle = '#E6E6E6';
+  ctx.fillText('Beware of the Nematode predators! Get bigger to survive!', boxX + boxW / 2, boxY + 84);
+      // restore fill for other UI elements
       ctx.fillStyle = '#FFF';
-    }
-    else if (currentLevel === 3) {
-      const line1 = 'Eat all the Cyanobacteria and Fungus.';
-      const line2 = 'Beware the Nematodes!';
-      ctx.fillText(line1, boxX + boxW / 2, boxY + 60);
-      ctx.font = '13px Arial';
-      ctx.fillStyle = '#E6E6E6';
-      ctx.fillText(line2, boxX + boxW / 2, boxY + 84);
-      ctx.fillStyle = '#FFF';
+      ctx.font = '14px Arial';
+    } else {
+      const desc = level.description || '';
+      const lines = [];
+      if (desc) lines.push(desc);
+      // add hazard hints
+      if (level.hazards && level.hazards.length) {
+        const hazardHints = [];
+        if (level.hazards.includes('nematodes')) hazardHints.push('Watch out for Nematode predators.');
+        if (level.hazards.includes('uvLight')) hazardHints.push('Avoid UV light zones or you will take damage.');
+        if (level.fungusCount && level.fungusCount > 0) hazardHints.push('Fungus fields affect movement; interact carefully.');
+        if (hazardHints.length) lines.push(hazardHints.join(' '));
+      }
+
+      // show up to two lines of guidance
+      if (lines.length > 0) {
+        ctx.fillText(lines[0], boxX + boxW / 2, boxY + 60);
+        if (lines[1]) {
+          ctx.font = '13px Arial';
+          ctx.fillStyle = '#E6E6E6';
+          ctx.fillText(lines[1], boxX + boxW / 2, boxY + 84);
+          ctx.fillStyle = '#FFF';
+        }
+      }
     }
 
     // Start hint
@@ -1215,14 +1367,48 @@ function update() {
     const minDist = ob.r + playerRadius;
     if (dist < minDist) {
       const overlap = minDist - dist;
-      // push player center out
-      const pushX = (dx / dist) * overlap;
-      const pushY = (dy / dist) * overlap;
-      player.x += pushX;
-      player.y += pushY;
-      // zero out immediate velocity to avoid tunneling through obstacle
-      player.vx = 0;
-      player.vy = 0;
+
+      const playerLarge = player.width >= DEFAULT_PLAYER_WIDTH * 3; // 300% size
+
+      if (playerLarge) {
+        // push obstacle away from player center
+        const nx = (ob.x - playerCenterX) / dist;
+        const ny = (ob.y - playerCenterY) / dist;
+        const pushFactor = 0.65; // how aggressively the player moves obstacles
+
+        // move obstacle out of overlap and give it some velocity
+        ob.x += nx * overlap * pushFactor;
+        ob.y += ny * overlap * pushFactor;
+        ob.vx += nx * overlap * 0.12;
+        ob.vy += ny * overlap * 0.12;
+
+        // keep obstacle in bounds
+        ob.x = Math.max(ob.r, Math.min(canvas.width - ob.r, ob.x));
+        ob.y = Math.max(ob.r, Math.min(canvas.height - ob.r, ob.y));
+      } else {
+        // regular behavior: push player out of obstacle
+        const pushX = (dx / dist) * overlap;
+        const pushY = (dy / dist) * overlap;
+        player.x += pushX;
+        player.y += pushY;
+        // zero out immediate velocity to avoid tunneling through obstacle
+        player.vx = 0;
+        player.vy = 0;
+      }
+    }
+  });
+
+  // integrate obstacle velocities (simple damping)
+  obstacles.forEach(ob => {
+    if (ob.vx || ob.vy) {
+      ob.x += ob.vx;
+      ob.y += ob.vy;
+      // damping
+      ob.vx *= 0.88;
+      ob.vy *= 0.88;
+      // clamp to bounds
+      ob.x = Math.max(ob.r, Math.min(canvas.width - ob.r, ob.x));
+      ob.y = Math.max(ob.r, Math.min(canvas.height - ob.r, ob.y));
     }
   });
 
@@ -1323,8 +1509,8 @@ function update() {
             // Eat 1 segment for predictable scoring (value = 1 point per segment)
             c.segments.splice(j, 1);
 
-            // Grow the tardigrade by 2.5% per cyanobacteria segment eaten
-            const GROWTH_FACTOR = 1.025;
+            // Grow the tardigrade by 2% per cyanobacteria segment eaten
+            const GROWTH_FACTOR = 1.02;
             // centerX/centerY are defined above in this block as the player's center
             if (typeof centerX !== 'undefined' && typeof centerY !== 'undefined') {
               const oldCenterX = centerX;
@@ -1488,16 +1674,76 @@ function update() {
     // Decrement cooldown if active
     if (n.cooldownTimer > 0) n.cooldownTimer--;
 
+    // If fleeing from a recent hit, continue swimming away and skip hunting
+    if (n.fleeTimer > 0) {
+      // apply a flee impulse in fleeDir
+      const fleeSpeed = 0.9; // larger impulse to move away quickly
+      n.vx += n.fleeDirX * fleeSpeed * 0.12;
+      n.vy += n.fleeDirY * fleeSpeed * 0.12;
+      n.fleeTimer--;
+      // reduce hunting flags while fleeing
+      n.huntingPlayer = false;
+      n.huntTimer = 0;
+      delete n.huntStartX;
+      delete n.huntStartY;
+    }
+
     // Hunt player if close and not on cooldown
     // Scale hunt radius with tardigrade size: 1% radius increase per 1% increase in player size
     const sizeRatio = (player.width || DEFAULT_PLAYER_WIDTH) / DEFAULT_PLAYER_WIDTH;
-    const effectiveHuntRadius = NEMATODE_HUNT_RADIUS * sizeRatio;
+    // Inverted piecewise effective hunt radius:
+    // - 100% (sizeRatio=1): 200 px
+    // - 200% (sizeRatio=2): 150 px
+    // - 300% (sizeRatio=3): 100 px
+    // larger than 300% => cap at 100 px
+    let effectiveHuntRadius;
+    if (sizeRatio <= 1) {
+      effectiveHuntRadius = 200;
+    } else if (sizeRatio <= 2) {
+      // interpolate between 200px and 150px
+      const t = (sizeRatio - 1) / (2 - 1); // 0..1
+      effectiveHuntRadius = 200 * (1 - t) + 150 * t;
+    } else if (sizeRatio <= 3) {
+      // interpolate between 150px and 100px
+      const t = (sizeRatio - 2) / (3 - 2);
+      effectiveHuntRadius = 150 * (1 - t) + 100 * t;
+    } else {
+      effectiveHuntRadius = 100; // cap
+    }
     if (n.cooldownTimer <= 0 && distToPlayer < effectiveHuntRadius) {
-      n.huntingPlayer = true;
+      // begin hunting if not already
+      if (!n.huntingPlayer) {
+        n.huntingPlayer = true;
+        n.huntStartX = n.x;
+        n.huntStartY = n.y;
+        n.huntTimer = 0;
+      }
+
       n.vx += (dx / distToPlayer) * NEMATODE_ACCEL;
       n.vy += (dy / distToPlayer) * NEMATODE_ACCEL;
+
+      // increment hunt timer
+      n.huntTimer = (n.huntTimer || 0) + 1;
+
+      // compute distance traveled since hunt start; give up if > half screen diagonal
+      const dxStart = n.x - (n.huntStartX || n.x);
+      const dyStart = n.y - (n.huntStartY || n.y);
+      const distFromStart = Math.hypot(dxStart, dyStart);
+      const halfDiagonal = Math.hypot(canvas.width, canvas.height) * 0.5;
+      if (distFromStart > halfDiagonal) {
+        // give up hunting and apply short cooldown
+        n.huntingPlayer = false;
+        n.huntTimer = 0;
+        n.cooldownTimer = NEMATODE_GIVEUP_COOLDOWN_FRAMES;
+        delete n.huntStartX;
+        delete n.huntStartY;
+      }
     } else {
+      // not hunting
       n.huntingPlayer = false;
+      if (n.huntTimer > 0) n.huntTimer = Math.max(0, n.huntTimer - 2);
+      delete n.huntStartX;
+      delete n.huntStartY;
     }
 
     // Apply velocity
@@ -1529,9 +1775,26 @@ function update() {
       { x: player.x, y: player.y, width: player.width, height: player.height },
       { x: n.x - n.width / 2, y: n.y - n.height / 2, width: n.width, height: n.height }
     )) {
-      takeDamage();
-      // put this nematode on cooldown so it's non-aggressive for a while
-      n.cooldownTimer = NEMATODE_HIT_COOLDOWN_FRAMES;
+      // Only damage the tardigrade if this nematode's cooldown has expired
+      if (!n.cooldownTimer || n.cooldownTimer <= 0) {
+        takeDamage();
+        // put this nematode on cooldown so it cannot damage again for NEMATODE_HIT_COOLDOWN_FRAMES
+        n.cooldownTimer = NEMATODE_HIT_COOLDOWN_FRAMES;
+        // stop hunting immediately and clear hunt tracking so it can't resume until cooldown ends
+        n.huntingPlayer = false;
+        n.huntTimer = 0;
+        delete n.huntStartX;
+        delete n.huntStartY;
+        // set flee behavior: swim opposite the player for a short window
+        const px = player.x + player.width / 2;
+        const py = player.y + player.height / 2;
+        const dx = n.x - px;
+        const dy = n.y - py;
+        const d = Math.hypot(dx, dy) || 1;
+        n.fleeDirX = dx / d;
+        n.fleeDirY = dy / d;
+        n.fleeTimer = NEMATODE_FLEE_FRAMES;
+      }
     }
 
     // Simple obstacle avoidance for nematodes
@@ -1546,16 +1809,7 @@ function update() {
       }
     });
 
-    // Slow effect from fungus cells for nematodes
-    fungusCells.forEach(f => {
-      const dx = n.x - f.x;
-      const dy = n.y - f.y;
-      const dist = Math.hypot(dx, dy) || 1;
-      if (dist < f.r + n.height) {
-        n.vx *= 0.5;
-        n.vy *= 0.5;
-      }
-    });
+    // Nematodes are no longer affected by fungus (intentional: predators should ignore fungus)
   });
 
   // Update UV zones - check if player is in danger zone
@@ -1574,15 +1828,24 @@ function update() {
   // Player center used as approximate interaction point (reuse previously computed values)
 
   backgroundParticles.forEach(p => {
-    if (p.type !== 'debrisLeaf' && p.type !== 'debrisTwig') return;
+    // allow diatoms to be pushed as well as leaves/twigs
+    if (p.type !== 'debrisLeaf' && p.type !== 'debrisTwig' && p.type !== 'diatom') return;
 
     // simple circular overlap check using particle extents
     const dx = p.x - playerCenterX;
     const dy = p.y - playerCenterY;
     const dist = Math.hypot(dx, dy) || 1;
 
-    // effective particle radius
-    const pr = (p.w ? Math.max(p.w, p.h || 0) : (p.length || 6)) * 0.6 + 4;
+    // effective particle radius (handle different particle shapes)
+    let pr = 6;
+    if (p.type === 'debrisLeaf') {
+      pr = Math.max(p.w || 0, p.h || 0) * 0.6 + 4;
+    } else if (p.type === 'debrisTwig') {
+      pr = (p.length || 6) * 0.6 + 4;
+    } else if (p.type === 'diatom') {
+      const len = (p.r * 3 + 6);
+      pr = len * 0.6 + 4;
+    }
 
     if (dist < playerRadius + pr) {
       // compute push direction away from player center
@@ -1717,6 +1980,39 @@ function draw() {
         ctx.lineTo(ox + (Math.random() - 0.5) * 4, (Math.random() - 0.5) * 4);
         ctx.stroke();
       }
+      ctx.restore();
+    }
+    else if (p.type === 'diatom') {
+      // small elongated diatom-like particle with reddish/mustard hues
+      p.angle += p.va;
+      p.x += p.vx;
+      p.y += p.vy + Math.sin(Date.now() * 0.001 + p.x * 0.01) * 0.01;
+
+      // wrap around edges
+      if (p.x < -10) p.x = canvas.width + 10;
+      if (p.x > canvas.width + 10) p.x = -10;
+      if (p.y < -10) p.y = canvas.height + 10;
+      if (p.y > canvas.height + 10) p.y = -10;
+
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.angle);
+      // elongated oval with a thin central band
+      const len = p.r * 3 + 6;
+      const thick = Math.max(1, p.r * 0.6);
+      ctx.fillStyle = `hsla(${p.hue}, 65%, 45%, ${p.alpha})`;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, len, thick, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // central band highlight/dark band
+      ctx.strokeStyle = `hsla(${p.hue - 12}, 45%, 25%, ${Math.min(0.6, p.alpha)})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(-len * 0.6, 0);
+      ctx.lineTo(len * 0.6, 0);
+      ctx.stroke();
+
       ctx.restore();
     }
   });
